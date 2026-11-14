@@ -70,7 +70,7 @@ static const char *pull_last = ""; // last submodule finished
 
 int main(int argc, char *argv[]);
 int ReadRootPath(char **value);
-void __PullRepo(char *repo_path);
+void __PullRepo(char *repo_path, int is_root);
 void __PullMain(void);
 void __PullCurrent(void);
 void __PullRepository(char *repo_arg);

@@ -38,11 +38,195 @@ static const char *__StatusLabel(int status)
     }
 }
 
+// Folder of the root repository (malloc'd), NULL if it cannot be found. The
+// saved root path may be the root repository or its parent folder.
+static char *__RootRepoPath(void)
+{
+    char *root = NULL;
+    if (ReadRootPath(&root) != EXIT_SUCCESS || root == NULL)
+        return NULL;
+
+    size_t size = strlen(root) + strlen(REPO_NAME) + sizeof("//.git");
+    char *git_dir = malloc(size);
+    if (git_dir == NULL)
+        err(EXIT_FAILURE, "malloc");
+
+    snprintf(git_dir, size, "%s/.git", root);
+    if (access(git_dir, F_OK) == 0)
+    {
+        free(git_dir);
+        return root;
+    }
+
+    snprintf(git_dir, size, "%s/%s/.git", root, REPO_NAME);
+    int nested = access(git_dir, F_OK) == 0;
+    free(git_dir);
+    if (!nested)
+    {
+        free(root);
+        return NULL;
+    }
+
+    char *path = malloc(size);
+    if (path == NULL)
+        err(EXIT_FAILURE, "malloc");
+    snprintf(path, size, "%s/%s", root, REPO_NAME);
+    free(root);
+    return path;
+}
+
+// Repair of the root repository after a failed push, silently. The root only
+// holds submodules : the version of this computer is the right one, so on a
+// conflict it wins (the remote is merged with "-s ours", the history stays
+// linear for the remote and nothing is rewritten ; the last resort is a
+// force-with-lease). No secondary branch is ever created : a detached HEAD
+// gets back its branch name. The script must not contain any single quote.
+#define ROOT_HEAL_SCRIPT                                                       \
+    "find .git -maxdepth 1 -name \"*.lock\" -mmin +1 -delete 2>/dev/null; "    \
+    "git rebase --abort >/dev/null 2>&1; "                                     \
+    "git merge --abort >/dev/null 2>&1; "                                      \
+    "git cherry-pick --abort >/dev/null 2>&1; "                                \
+    "git fetch -q origin || exit 1; "                                          \
+    "branch=$(git symbolic-ref -q --short HEAD 2>/dev/null); "                 \
+    "if [ -z \"$branch\" ]; then "                                             \
+    "branch=$(git symbolic-ref -q --short refs/remotes/origin/HEAD "           \
+    "2>/dev/null | sed \"s|^origin/||\"); "                                    \
+    "[ -n \"$branch\" ] || branch=main; "                                      \
+    "git checkout -q -B \"$branch\" || exit 1; fi; "                           \
+    "git rev-parse -q --verify \"refs/remotes/origin/$branch\" >/dev/null "    \
+    "|| exit 0; "                                                              \
+    "g=git; git config user.email >/dev/null 2>&1 || "                         \
+    "g=\"git -c user.name=Jarvis -c user.email=jarvis@localhost\"; "           \
+    "$g merge -q -s ours --no-edit --allow-unrelated-histories "               \
+    "\"origin/$branch\" >/dev/null 2>&1 || "                                   \
+    "{ git merge --abort >/dev/null 2>&1; "                                    \
+    "git push -q --force-with-lease origin \"HEAD:refs/heads/$branch\" "       \
+    ">/dev/null 2>&1 || exit 1; }; "                                           \
+    "exit 0"
+
+// 0 if the repair ran without error (the push is worth trying again)
+static int __HealRoot(void)
+{
+    char *root = __RootRepoPath();
+    if (root == NULL)
+        return -1;
+
+    size_t size = strlen(root) + strlen(ROOT_HEAL_SCRIPT) + 32;
+    char *command = malloc(size);
+    if (command == NULL)
+        err(EXIT_FAILURE, "malloc");
+    snprintf(command, size, "cd \"%s\" && sh -c '%s' >/dev/null 2>&1", root,
+             ROOT_HEAL_SCRIPT);
+
+    int result = system(command);
+    free(command);
+    free(root);
+    return result == 0 ? 0 : -1;
+}
+
+// Output of the first push attempt, kept aside to show it only if the repair
+// cannot be done
+struct capture
+{
+    int saved_out;
+    int saved_err;
+    char *path;
+};
+
+// 0 if the output is captured, -1 otherwise (it is then simply displayed)
+static int __CaptureStart(struct capture *capture)
+{
+    const char *dir = getenv("TMPDIR");
+    if (dir == NULL || dir[0] == '\0')
+        dir = "/tmp";
+
+    size_t size = strlen(dir) + sizeof("/jarvis-root-XXXXXX");
+    capture->path = malloc(size);
+    if (capture->path == NULL)
+        err(EXIT_FAILURE, "malloc");
+    snprintf(capture->path, size, "%s/jarvis-root-XXXXXX", dir);
+
+    int fd = mkstemp(capture->path);
+    if (fd < 0)
+    {
+        free(capture->path);
+        return -1;
+    }
+
+    fflush(NULL);
+    capture->saved_out = dup(STDOUT_FILENO);
+    capture->saved_err = dup(STDERR_FILENO);
+    if (capture->saved_out < 0 || capture->saved_err < 0)
+    {
+        if (capture->saved_out >= 0)
+            close(capture->saved_out);
+        if (capture->saved_err >= 0)
+            close(capture->saved_err);
+        close(fd);
+        remove(capture->path);
+        free(capture->path);
+        return -1;
+    }
+
+    dup2(fd, STDOUT_FILENO);
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+    return 0;
+}
+
+// Give back the terminal. The captured output is written on it if "replay".
+static void __CaptureStop(struct capture *capture, int replay)
+{
+    fflush(NULL);
+    dup2(capture->saved_out, STDOUT_FILENO);
+    dup2(capture->saved_err, STDERR_FILENO);
+    close(capture->saved_out);
+    close(capture->saved_err);
+
+    if (replay)
+    {
+        FILE *log = fopen(capture->path, "r");
+        if (log != NULL)
+        {
+            char chunk[1024];
+            size_t count;
+            while ((count = fread(chunk, 1, sizeof(chunk), log)) > 0)
+                fwrite(chunk, 1, count, stdout);
+            fflush(stdout);
+            fclose(log);
+        }
+    }
+
+    remove(capture->path);
+    free(capture->path);
+}
+
 // Stage, commit and push the root repository. A staging problem is reported
-// but does not prevent pushing what could be staged.
+// but does not prevent pushing what could be staged. If the push fails, the
+// root repository repairs itself silently (see __HealRoot) and the push is
+// tried once more ; the user only sees a problem if the repair is impossible.
 static int __PushRootOnly(char *commit_name)
 {
+    struct capture capture;
+    int captured = __CaptureStart(&capture) == 0;
+
     int staging_failed = AddRepoRoot() != EXIT_SUCCESS;
+    int status = PushRepoRootStatus(commit_name, staging_failed);
+    if (__StatusToExit(status) == EXIT_SUCCESS)
+    {
+        if (captured)
+            __CaptureStop(&capture, 1);
+        return status;
+    }
+
+    int healed = __HealRoot() == 0;
+    if (captured)
+        __CaptureStop(&capture, !healed); // the real error if no repair
+
+    if (!healed)
+        return status;
+
+    staging_failed = AddRepoRoot() != EXIT_SUCCESS;
     return PushRepoRootStatus(commit_name, staging_failed);
 }
 
@@ -148,9 +332,9 @@ static int __FinishRootPush(struct root_push *job)
                 err(EXIT_FAILURE, "malloc");
 
             size_t count;
-            while ((count = fread(output + length, 1, capacity - length - 1,
-                                  log))
-                   > 0)
+            while (
+                (count = fread(output + length, 1, capacity - length - 1, log))
+                > 0)
             {
                 length += count;
                 if (capacity - length - 1 == 0)
@@ -166,8 +350,9 @@ static int __FinishRootPush(struct root_push *job)
             fclose(log);
 
             // Remove the trailing newlines
-            while (length > 0
-                   && (output[length - 1] == '\n' || output[length - 1] == '\r'))
+            while (
+                length > 0
+                && (output[length - 1] == '\n' || output[length - 1] == '\r'))
                 output[--length] = '\0';
 
             if (length == 0)

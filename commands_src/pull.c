@@ -119,7 +119,7 @@ void __PullMain(void)
     UiPanel(stdout, UI_INFO, "Pull",
             "Pulling all repositories starting from:\n%s", root_folder);
 
-    __PullRepo(root_folder);
+    __PullRepo(root_folder, 1);
 
     free(root_folder);
 }
@@ -239,7 +239,7 @@ void __PullCurrent(void)
              path);
     }
 
-    __PullRepo(path);
+    __PullRepo(path, current_was_root);
 
     // Keep the current repository up to date in the logs
     WriteInfo("current", path);
@@ -287,7 +287,7 @@ void __PullRepository(char *repo_arg)
         snprintf(found_repo, found_size, "%s/%s", found_path, repo_name);
         free(found_path);
 
-        __PullRepo(found_repo);
+        __PullRepo(found_repo, 0);
 
         // Save this repository as the current one, same pattern as the other
         // commands
@@ -297,7 +297,7 @@ void __PullRepository(char *repo_arg)
     }
     else
     {
-        __PullRepo(repo_path);
+        __PullRepo(repo_path, 0);
 
         // Save this repository as the current one, same pattern as the other
         // commands
@@ -683,24 +683,95 @@ static int __RunQuiet(const char *command, char **output)
     return status == 0 ? 0 : -1;
 }
 
-void __PullRepo(char *repo_path)
+// Synchronization of the root repository, run silently from its folder. The
+// root only holds submodules : the latest version is always the right one, and
+// a conflict is never worth asking the user. No secondary branch is created.
+// The script must not contain any single quote (it is given to sh -c '...').
+//   1. stale locks and half-done merge / rebase / cherry-pick are cleaned
+//   2. fetch (the only step that can really fail : network, remote)
+//   3. back on the default branch (also when HEAD is detached), local changes
+//      thrown away
+//   4. merge of the remote, the remote winning the conflicts ; if the merge is
+//      impossible (unrelated histories...), the branch is reset on the remote
+#define ROOT_SYNC_SCRIPT                                                       \
+    "find .git -maxdepth 1 -name \"*.lock\" -mmin +1 -delete 2>/dev/null; "    \
+    "git rebase --abort >/dev/null 2>&1; "                                     \
+    "git merge --abort >/dev/null 2>&1; "                                      \
+    "git cherry-pick --abort >/dev/null 2>&1; "                                \
+    "git fetch -q origin || exit 1; "                                          \
+    "branch=$(git symbolic-ref -q --short refs/remotes/origin/HEAD "           \
+    "2>/dev/null | sed \"s|^origin/||\"); "                                    \
+    "if [ -z \"$branch\" ]; then "                                             \
+    "branch=$(git remote show origin 2>/dev/null | "                           \
+    "sed -n \"s/.*HEAD branch: //p\"); fi; "                                   \
+    "if [ -z \"$branch\" ] || [ \"$branch\" = \"(unknown)\" ]; then "          \
+    "branch=; for b in main master; do "                                       \
+    "if git rev-parse -q --verify \"refs/remotes/origin/$b\" >/dev/null; "     \
+    "then branch=$b; break; fi; done; fi; "                                    \
+    "[ -n \"$branch\" ] || exit 0; "                                           \
+    "git rev-parse -q --verify \"refs/remotes/origin/$branch\" >/dev/null "    \
+    "|| exit 0; "                                                              \
+    "git reset -q --hard >/dev/null 2>&1; "                                    \
+    "git checkout -q -f \"$branch\" >/dev/null 2>&1 || "                       \
+    "git checkout -q -f -B \"$branch\" \"origin/$branch\" || exit 1; "         \
+    "git branch --set-upstream-to=\"origin/$branch\" \"$branch\" "             \
+    ">/dev/null 2>&1; "                                                        \
+    "g=git; git config user.email >/dev/null 2>&1 || "                         \
+    "g=\"git -c user.name=Jarvis -c user.email=jarvis@localhost\"; "           \
+    "$g merge -q --no-edit -X theirs \"origin/$branch\" >/dev/null 2>&1 || "   \
+    "{ git merge --abort >/dev/null 2>&1; "                                    \
+    "git reset -q --hard \"origin/$branch\" || exit 1; }; "                    \
+    "exit 0"
+
+static int __SyncRoot(const char *repo_path, char **output)
+{
+    size_t size = strlen(repo_path) + strlen(ROOT_SYNC_SCRIPT) + 32;
+    char *command = malloc(size);
+    if (command == NULL)
+        err(EXIT_FAILURE, "malloc");
+
+    snprintf(command, size, "cd \"%s\" && sh -c '%s'", repo_path,
+             ROOT_SYNC_SCRIPT);
+    int result = __RunQuiet(command, output);
+    free(command);
+    return result;
+}
+
+void __PullRepo(char *repo_path, int is_root)
 {
     UiPanel(stdout, UI_INFO, "Pull", "Pulling:\n%s", repo_path);
 
-    // 1. Pull the repository itself, this must succeed
-    size_t command_size = strlen(repo_path) + SIZE_OF_STRING;
-    char command[command_size];
-    snprintf(command, command_size, "git -C \"%s\" pull", repo_path);
-
     char *output;
-    if (__RunQuiet(command, &output) != 0)
+    if (is_root)
     {
-        UiError("Impossible to pull the repository %s:\n%s", repo_path,
-                output != NULL ? output : "");
+        // 1. The root repository repairs itself, silently
+        if (__SyncRoot(repo_path, &output) != 0)
+        {
+            UiError("Impossible to synchronize the root repository %s "
+                    "(check your connection and its remote):\n%s",
+                    repo_path, output != NULL ? output : "");
+            free(output);
+            exit(EXIT_FAILURE);
+        }
         free(output);
-        exit(EXIT_FAILURE);
     }
-    free(output);
+    else
+    {
+        // 1. Pull the repository itself, this must succeed (a conflict is
+        // left to the user)
+        size_t command_size = strlen(repo_path) + SIZE_OF_STRING;
+        char command[command_size];
+        snprintf(command, command_size, "git -C \"%s\" pull", repo_path);
+
+        if (__RunQuiet(command, &output) != 0)
+        {
+            UiError("Impossible to pull the repository %s:\n%s", repo_path,
+                    output != NULL ? output : "");
+            free(output);
+            exit(EXIT_FAILURE);
+        }
+        free(output);
+    }
 
     // Repair gitlinks that have no url in .gitmodules
     __HealSubmodules(repo_path);

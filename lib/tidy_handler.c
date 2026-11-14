@@ -932,11 +932,10 @@ typedef struct
     size_t exported_variables;
 } CStyle;
 
-static const char *TYPE_WORDS[] = { "void",     "char",     "short",
-                                    "int",      "long",     "float",
-                                    "double",   "signed",   "unsigned",
-                                    "const",    "volatile", "_Bool",
-                                    "struct",   "union",    "enum" };
+static const char *TYPE_WORDS[] = { "void",     "char",  "short",    "int",
+                                    "long",     "float", "double",   "signed",
+                                    "unsigned", "const", "volatile", "_Bool",
+                                    "struct",   "union", "enum" };
 
 static const char *INCLUDE_EXTENSIONS[] = { ".h", ".cxx" };
 
@@ -1239,8 +1238,7 @@ static void __CheckInclude(const char *rest, size_t line, ProblemList *list)
 }
 
 // name.case.macro : macro arguments are in title case (Left, Right)
-static void __CheckMacroArgument(char *argument, size_t line,
-                                 ProblemList *list)
+static void __CheckMacroArgument(char *argument, size_t line, ProblemList *list)
 {
     char *dots = strstr(argument, "...");
     if (dots != NULL)
@@ -1330,7 +1328,8 @@ static char *__Flatten(const char *text, size_t length)
             out[n++] = c;
         else if (c == '}' && depth > 0 && --depth == 0)
             out[n++] = c;
-        else if (depth == 0 && c != '{' && c != '}' && !isspace((unsigned char)c))
+        else if (depth == 0 && c != '{' && c != '}'
+                 && !isspace((unsigned char)c))
             out[n++] = c;
         else if (depth == 0 && isspace((unsigned char)c) && n > 0
                  && out[n - 1] != ' ')
@@ -1353,8 +1352,8 @@ static void __ReportGlobal(CStyle *ctx, const char *text, const char *name,
         __Add(ctx->list, line, "name \"%s\" must match [a-z][a-z0-9_]*", name);
 
     size_t length = strlen(text);
-    int hidden = __HasWord(text, length, "static")
-        || __HasWord(text, length, "extern");
+    int hidden =
+        __HasWord(text, length, "static") || __HasWord(text, length, "extern");
     if (ctx->is_source && !hidden
         && ++ctx->exported_variables > TIDY_MAX_EXPORTED_VARIABLES)
         __Add(ctx->list, line,
@@ -1470,9 +1469,9 @@ static void __CheckTopStatement(CStyle *ctx, const Source *src, size_t start,
     char name[128];
     if (paren != NULL && (equal == NULL || paren < equal))
         __CheckPrototype(ctx, text, paren, line);
-    else if (__VariableName(text, equal != NULL ? (size_t)(equal - text)
-                                                : strlen(text),
-                            name, sizeof(name)))
+    else if (__VariableName(
+                 text, equal != NULL ? (size_t)(equal - text) : strlen(text),
+                 name, sizeof(name)))
         __ReportGlobal(ctx, text, name, line);
 
     free(text);
@@ -1512,8 +1511,7 @@ static void __CheckCStyle(const Source *src, const char *name, CStyle *ctx)
     __CheckCasts(src, ctx->list);
 }
 
-static void __CheckFunctions(const Source *src, ProblemList *list,
-                            CStyle *ctx)
+static void __CheckFunctions(const Source *src, ProblemList *list, CStyle *ctx)
 {
     const char *s = src->clean;
     Brace *stack = NULL;
@@ -1579,14 +1577,14 @@ static void __CheckFunctions(const Source *src, ProblemList *list,
                 {
                     int lines = __CountCodeLines(src, brace.open, i);
                     if (lines > TIDY_MAX_LINES)
-                        __Add(
-                            list, brace.head_line,
-                            UI_BOLD "%d lines" UI_NORMAL
-                            " (max %d) : function \"%s\", from line %zu to "
-                            "line %zu",
-                            lines, TIDY_MAX_LINES, brace.name,
-                            __LineOf(src, brace.open) + 1,
-                            __LineOf(src, i) + 1);
+                        __Add(list, brace.head_line,
+                              UI_BOLD
+                              "%d lines" UI_NORMAL
+                              " (max %d) : function \"%s\", from line %zu to "
+                              "line %zu",
+                              lines, TIDY_MAX_LINES, brace.name,
+                              __LineOf(src, brace.open) + 1,
+                              __LineOf(src, i) + 1);
                 }
             }
             statement_start = i + 1;
@@ -1619,8 +1617,8 @@ static const char *__DisplayPath(const char *path)
 
 // Every problem found, one line each (<file>:<line>: <problem>) : they are all
 // shown at the end in the same Info panel
-// The "<file>:<line>:" part is padded to the same width for all the problems, so
-// that the messages are aligned.
+// The "<file>:<line>:" part is padded to the same width for all the problems,
+// so that the messages are aligned.
 typedef struct
 {
     char *prefix;
@@ -1646,8 +1644,8 @@ static char *__Duplicate(const char *text)
 static void __KeepProblem(const char *path, const Problem *problem)
 {
     char prefix[1100];
-    int length = snprintf(prefix, sizeof(prefix), "%s:%zu:", path,
-                          problem->line);
+    int length =
+        snprintf(prefix, sizeof(prefix), "%s:%zu:", path, problem->line);
     if (length < 0)
         return;
 
@@ -1869,7 +1867,8 @@ static void __AnalyzeFile(const char *path, const char *name)
 
         // The rules of the C coding style only apply to .c and .h files
         CStyle style = { __EndsWithOneOf(name, C_SOURCE_EXTENSIONS, 1),
-                         is_header && __EndsWithOneOf(name, C_HEADER_EXTENSIONS, 1),
+                         is_header
+                             && __EndsWithOneOf(name, C_HEADER_EXTENSIONS, 1),
                          &list, 0, 0 };
         int is_c = style.is_source || style.is_header;
         __CheckFunctions(&src, &list, is_c ? &style : NULL);

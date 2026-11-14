@@ -1,34 +1,31 @@
-#include "ui.h"
-
 #include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 
+#include "choice.h"
+#include "ui.h"
+
 #define SETUP_URL                                                              \
     "https://raw.githubusercontent.com/MBaptisteM/Jarvis/main/setup.sh"
 // Last commit of the repository (the "sha" media type gives only its hash)
-#define LATEST_URL                                                             \
-    "https://api.github.com/repos/MBaptisteM/Jarvis/commits/main"
+#define LATEST_URL "https://api.github.com/repos/MBaptisteM/Jarvis/commits/main"
 #define USAGE "Usage: jarvis update"
 
 // Files in the home folder. LAST_CHECK_FILE must be the same as in main.c.
 #define LAST_CHECK_FILE ".jarvis_last_check"
 #define VERSION_FILE ".jarvis_version"
+// Exists as long as the user refused the automatic update : the update is then
+// never proposed again, until the user runs "jarvis update" by hand.
+#define DECLINED_FILE ".jarvis_update_declined"
 
-// Run by bash once this program is gone : the installer replaces the binaries
-// of Jarvis, which is impossible while one of them is running ("Text file
-// busy"), so this program must not be alive during the installation.
-// Arguments : $1 installer, $2 installed commit (may be empty), $3 file where
-// it is saved, then (automatic update) the command to run again. The version
-// is saved and the command is run again only if the installation succeeded.
-// The normal output of the installer is hidden (its errors are still shown) :
-// an update message is displayed instead of its install message.
+// Run by bash once this program is gone
 #define RUN_SCRIPT                                                             \
     "bash \"$1\" >/dev/null; status=$?; rm -f \"$1\"; "                        \
     "if [ \"$status\" -eq 0 ]; then "                                          \
-    "if [ -n \"$2\" ]; then printf 'Jarvis updated (version %.7s).\\n' \"$2\"; "\
+    "if [ -n \"$2\" ]; then printf 'Jarvis updated (version %.7s).\\n' "       \
+    "\"$2\"; "                                                                 \
     "else printf 'Jarvis updated.\\n'; fi; fi; "                               \
     "if [ \"$status\" -eq 0 ] && [ -n \"$2\" ] && [ -n \"$3\" ]; then "        \
     "printf '%s\\n' \"$2\" > \"$3\"; fi; "                                     \
@@ -170,6 +167,58 @@ static char *__ReadInstalledVersion(void)
     return version;
 }
 
+// Does a file of the home folder exist ?
+static int __HomeFileExists(const char *name)
+{
+    char *path = __HomeFile(name);
+    if (path == NULL)
+        return 0;
+
+    int exists = access(path, F_OK) == 0;
+    free(path);
+    return exists;
+}
+
+// The user refused the update : remember it so that he is not asked again
+static void __SetDeclined(void)
+{
+    char *path = __HomeFile(DECLINED_FILE);
+    if (path == NULL)
+        return;
+
+    FILE *file = fopen(path, "w");
+    if (file != NULL)
+        fclose(file);
+    free(path);
+}
+
+// A manual update re-enables the proposals
+static void __ClearDeclined(void)
+{
+    char *path = __HomeFile(DECLINED_FILE);
+    if (path == NULL)
+        return;
+
+    remove(path);
+    free(path);
+}
+
+// Ask the user if he wants to update now.
+// 1 : update | 0 : refused | -1 : cannot ask (no terminal, input closed)
+static int __AskUpdate(void)
+{
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+        return -1;
+
+    UiInfo("A newer version of Jarvis is available. Update now ?");
+    const char *options[] = {
+        "Yes, update now",
+        "No (not asked again, 'jarvis update' still works)",
+    };
+    int choice = ChoiceMCQ(options, 2);
+    return choice == 0 ? 1 : choice == 1 ? 0 : -1;
+}
+
 // Hash of the last commit pushed on the repository (malloc'd). NULL if it
 // cannot be known (no curl/wget, no network, timeout...) : nothing is said.
 static char *__FetchLatestVersion(void)
@@ -233,6 +282,14 @@ int main(int argc, char *argv[])
     else if (argc > 1)
         errx(EXIT_FAILURE, "ERROR Unknown argument %s\n" USAGE, argv[1]);
 
+    // A refusal is final in automatic mode (no network call either). A manual
+    // update re-enables the proposals : the next new version is offered
+    // normally.
+    if (command != NULL && __HomeFileExists(DECLINED_FILE))
+        __RunCommand(command);
+    if (command == NULL)
+        __ClearDeclined();
+
     __WriteCheckStamp();
     char *latest = __FetchLatestVersion();
 
@@ -241,8 +298,8 @@ int main(int argc, char *argv[])
         // Nothing to do if the version is known to be the installed one, or
         // cannot be checked
         char *installed = __ReadInstalledVersion();
-        int up_to_date =
-            latest == NULL || (installed != NULL && strcmp(installed, latest) == 0);
+        int up_to_date = latest == NULL
+            || (installed != NULL && strcmp(installed, latest) == 0);
         free(installed);
 
         if (up_to_date)
@@ -251,7 +308,18 @@ int main(int argc, char *argv[])
             __RunCommand(command);
         }
 
-        UiInfo("A newer version of Jarvis is available, updating...");
+        // The update is never done without the agreement of the user
+        int answer = __AskUpdate();
+        if (answer <= 0)
+        {
+            // 0 : refused, never asked again | -1 : cannot ask, retried later
+            if (answer == 0)
+                __SetDeclined();
+            free(latest);
+            __RunCommand(command);
+        }
+
+        UiInfo("Updating Jarvis...");
     }
     else
         UiInfo("Updating Jarvis (reinstalling the latest version)...");
@@ -268,8 +336,9 @@ int main(int argc, char *argv[])
                       "again later (or run 'jarvis update').");
             __RunCommand(command);
         }
-        errx(EXIT_FAILURE, "ERROR Impossible to download the installer.\n"
-                           "Check your connection, then try again.");
+        errx(EXIT_FAILURE,
+             "ERROR Impossible to download the installer.\n"
+             "Check your connection, then try again.");
     }
 
     // bash -c RUN_SCRIPT jarvis-update <installer> <version> <file> [command]

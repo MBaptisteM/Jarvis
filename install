@@ -323,10 +323,18 @@ RESTORE_EOF
     fi
 fi
 
+# Remember the version (commit) installed
+installed_commit=$(git rev-parse HEAD 2>/dev/null || true)
+if [[ "$installed_commit" =~ ^[0-9a-f]{40}$ ]]; then
+    {
+        printf '%s\n' "$installed_commit" > "$HOME/.jarvis_version"
+        printf '%s\n' "$(date +%s)" > "$HOME/.jarvis_last_check"
+    } 2>/dev/null || true
+fi
+
 ui_panel success "Installation complete" \
     "Jarvis was installed successfully." \
     "Data directory: $JARVIS_DATA_PATH" \
     "Added ~/.local/bin to PATH and enabled shell navigation in $startup_file; this takes effect in new shells." \
     "$shortcut_status"
-
 
