@@ -35,6 +35,7 @@
   * [Push](#push-command)
   * [Format](#format-command)
   * [Tidy](#tidy-command)
+  * [List](#list-command)
   * [Find](#find-command)
   * [Go](#go-command)
   * [Custom](#custom-command)
@@ -80,11 +81,31 @@ curl -fsSL https://raw.githubusercontent.com/MBaptisteM/Jarvis/main/setup.sh | b
 2. The latest version of Jarvis is downloaded.
 3. The setup script configures and installs the tool.
 4. Temporary files are safely cleaned up.
+5. On the first installation, the [authentication](#authentication-command)
+   starts by itself: a browser window to sign in on the forge, then the root
+   repository is created (in `~/afs` on the EPITA session, in your home
+   otherwise) and you choose whether to enable backups.
 
-For browser authentication, Jarvis uses the system Chromium package installed
-with `nix profile add nixpkgs#chromium` on NixOS, because the generic Chromium
-downloaded by Playwright is not directly executable there. On other Unix
-systems, Jarvis continues to install Chromium through Playwright.
+Without a terminal or a graphical session, run `jarvis auth` later. An update
+never asks to sign in again.
+
+### Supported systems
+
+Linux only. The OS is detected from `/etc/os-release` and the missing
+dependencies are installed with its package manager; if it fails, Nix and the
+other package managers found are tried, and the one which works is remembered.
+
+| System                    | Package manager         | Chromium                                     |
+|---------------------------|-------------------------|----------------------------------------------|
+| EPITA session (`~/afs`)   | Nix first               | as for the detected system                   |
+| NixOS                     | Nix                     | system package                               |
+| Debian, Ubuntu and others | `apt`                   | downloaded by Playwright                     |
+| Fedora, RHEL              | `dnf`                   | system package, else downloaded by Playwright |
+| Arch                      | `pacman`                | system package, else downloaded by Playwright |
+| openSUSE                  | `zypper`                | system package, else downloaded by Playwright |
+
+`make`, `gcc` and `git` must be installed to build Jarvis (`./install` tries to
+install them).
 
 ---
 
@@ -97,11 +118,12 @@ Jarvis can authenticate directly with your EPITA Forge account.
 
 Features:
 
-* Secure login workflow, in a browser window (default) or directly in the console.
+* Sign in through a browser window opened by Jarvis.
 * Session persistence.
 * Cookie storage for future executions.
 * Automatic reuse of saved sessions.
-* Automatically locates or clones your root repository if needed.
+* Automatically locates or creates your root repository.
+* Runs by itself on the first installation.
 
 
 
@@ -138,42 +160,36 @@ Example:
 
 ```text
 EPITA-TPs/
-├── S1/
-│   ├── B1/
-│   │   ├── E1-Name-concept1-concept2/
-│   │   ├── P1-Name-concept1-concept2/
-│   │   ├── P2-Name-concept1-concept2/
-│   │   └── P3-Name-concept1-concept2/
+├── S3/
+│   ├── B5/
+│   │   ├── 205-p-05-Name-concept1-concept2/
+│   │   └── 205-p-06-Name-concept1-concept2/
 │   │
-│   └── B2/
-│       ├── E1-Name-concept1-concept2/
-│       └── P1-Name-concept1-concept2/
-│
-├── S2/
-│   └── B1/
-│       └── E1-Name-concept1-concept2/
+│   └── B6/
+│       └── 206-p-01-Name-concept1-concept2/
 │
 └── Others/
     └── repository-whose-course-cannot-be-deduced/
 ```
 
 With the Year layer enabled, the same repositories go one level deeper
-(`EPITA-TPs/Y1/S1/B2/...`).
+(`EPITA-TPs/Y2/S3/B5/...`).
 
 
 
 ## GitHub Integration
 
-Jarvis can optionally create and manage a personal GitHub archive.
+Jarvis can back up your root repository (`EPITA-TPs`) on GitHub. The question
+is asked **once, when the root repository is created**.
 
-When enabled:
+* **Yes**: you connect to GitHub right away (`gh`, installed if needed, or your
+  SSH key). Your `EPITA-TPs` repository is cloned, or created as a private
+  repository if it does not exist. Every push then updates the backup. If the
+  connection fails, you can try again or cancel: nothing is created.
+* **No**: the root repository stays on this computer. It is committed but never
+  pushed. Jarvis never connects it later by itself.
 
-* A GitHub repository is automatically created.
-* The repository becomes the root archive of all your practical work.
-* Every cloned project can be synchronized automatically.
-* Your entire academic history is backed up.
-
-This repository allows you to have a Long-term archival and reuse your code whenever you want.
+A repository counts as backed up when it has an `origin` remote.
 
 
 
@@ -223,6 +239,7 @@ Check the C coding style rules that `clang-format` can't enforce, in one command
 * `jarvis tidy [<path>]` scans every C / C++ file of the current folder (or of the given folder) and its sub-folders.
 * Every problem is listed as `<file>:<line>: <problem>`.
 * Problems that can be fixed (include guard names, `#endif` comments, final newline) are fixed on request, or without asking with `--fix`.
+* The maximum number of lines and of arguments per function can be changed (`--max-lines`, `--max-args`, or `jarvis custom`).
 * The automatic behavior before `jarvis push` (nothing, warn or fix) is set in `jarvis custom`. It is disabled by default.
 
 ---
@@ -244,17 +261,13 @@ jarvis auth
 
 ### What happens
 
-1. You choose how to authenticate:
-   * **Browser** (default): a window is opened, you authenticate on EPITA Forge
-     and close it.
-   * **Console**: you type your username and password, and Jarvis signs in and
-     gets the cookies by itself. The password is hidden, sent to the login
-     script through its standard input, and never saved.
-2. Jarvis stores the session.
-3. Future executions reuse the saved session.
-4. Your root repository is located (or cloned if it doesn't exist yet).
-
-Without a terminal (script, pipe), the browser is used without asking.
+1. A browser window opens: sign in on the EPITA Forge, then close it. A
+   graphical session is required.
+2. Jarvis stores the session (cookies), reused by the next executions.
+3. The root repository is located. If there is none, it is created in the
+   current folder (in `~/afs` or your home when the current folder is inside a
+   git repository), and Jarvis asks whether to enable backups (see
+   [GitHub Integration](#github-integration)). This needs a terminal.
 
 
 
@@ -268,7 +281,7 @@ Clone and organize a repository.
 jarvis clone [all | current/c/cu/cur/curr | <remote-repository>]
 ```
 
-* No argument, or `all`: finds your root repository, or clones it if it doesn't exist yet.
+* No argument, or `all`: finds your root repository, or creates it if it doesn't exist yet.
 * `current` (or `c`, `cu`, `cur`, `curr`): lists your Forge projects so you
   can pick the one to clone.
 * `<remote-repository>`: clones the specified repository.
@@ -290,7 +303,9 @@ jarvis clone firstname.lastname@git.forge.epita.fr:p/example/repository.git
 4. Given files and Subject are downloaded.
 5. Project structure is generated.
 6. Repository is renamed.
-7. GitHub archive is updated if enabled.
+7. The root repository is committed, and pushed if backups are enabled.
+
+Without a terminal, the content of a repository which is not empty is kept.
 
 
 
@@ -344,6 +359,9 @@ jarvis pull [all | current/c/cu/cur/curr | <repository>]
   marked as active.
 * `<repository>`: pulls this repository directly if it has already been cloned.
 
+When backups are disabled, the root repository itself has nothing to pull: only
+its repositories are updated.
+
 Submodules are initialized, checked out and pulled recursively. A submodule
 whose pinned commit is no longer reachable is automatically resynced with its
 remote's default branch.
@@ -365,14 +383,15 @@ Commit and push a repository together with the root repository.
 ### Usage
 
 ```bash
-jarvis push [root | current/c/cu/cur/curr | <path>] [-n <name>] [-t <tag>] [-p <path>]
+jarvis push [root | current/c/cu/cur/curr] [<tag>] [-n <name>] [-t <tag>] [-p <path>]
 ```
 
 * No argument: pushes the repository of the current folder.
 * `current` (or `c`, `cu`, `cur`, `curr`): pushes the repository currently
   marked as active.
 * `root`: pushes only the root repository.
-* `<path>`: pushes the repository located at this path.
+* `<tag>`: any other argument is a tag, same as `-t <tag>` (ex: `jarvis push v1`).
+  To give a path, use `-p`.
 
 Options:
 
@@ -380,15 +399,23 @@ Options:
 |------------------------|--------------------------------------------------------------------------|
 | `-n`, `--name <name>` | Name of the commit (an automatic, numbered name is generated otherwise, or the name of the tag if there is one). |
 | `-t`, `--tag <name>`    | Creates and pushes a tag named `<name>-<number>` (ex: `v1` gives `v1-0`, then `v1-1`...). |
-| `-p`, `--path <path>`   | Same as `<path>`; `root` and `current` also work as values.              |
+| `-p`, `--path <path>`   | Pushes the repository at this path; `root` and `current` work too.       |
 
 `--name=<name>`, `--tag=<name>` and `--path=<path>` work too (ex: `--name="Fix"`).
 An unknown option stops the command with an error. The older
-`name=<name>` and `tag=<name>` arguments are still accepted.
+`name=<name>` and `tag=<name>` arguments are still accepted (quote a name with
+spaces: `"name=Fix bug"`).
+
+The whole repository is added (`git add -A` from its top folder), even when
+`jarvis push` is run from one of its subfolders.
+
+The files of every commit are listed (`A` added, `M` modified, `D` deleted).
 
 The repository is pushed first, then the root repository, which records the new
 state of the repository. Running `jarvis push` from the root repository pushes
-only the root repository.
+only the root repository, as does a push from a folder of the root repository
+which is not a repository of its own. When backups are disabled, the root
+repository is only committed.
 
 If the automatic format is enabled (see [Custom](#custom-command)), the
 repository is formatted before it is committed. The root repository alone
@@ -411,9 +438,9 @@ before the push:
 * "Pushed" is displayed only when commits were really sent to the remote.
   Otherwise Jarvis tells you that there is nothing to push, or why the push
   failed (and suggests `jarvis pull` when the remote has new commits).
-* A nested repository without any commit is temporarily hidden while staging
-  (git would otherwise refuse the whole `git add`) and restored right after, so
-  it is not recorded in the root repository until it has a commit.
+* A nested repository without any commit is left out while staging (git would
+  otherwise refuse the whole `git add`), so it is not recorded in the root
+  repository until it has a commit.
 * When there is nothing to push, Jarvis lists what git does not see if you
   added something by hand: empty folders (git does not track them, add a file
   such as `.gitkeep`) and files ignored by `.gitignore`.
@@ -425,6 +452,7 @@ before the push:
 
 ```bash
 jarvis push
+jarvis push v1
 jarvis push current
 jarvis push root
 jarvis push -n "Fix bug" -t v1 -p ~/EPITA-TPs/S1/B2/my_repository
@@ -483,12 +511,19 @@ Check the style rules of the code of the current folder.
 ### Usage
 
 ```bash
-jarvis tidy [-f | --fix] [<path> | -p <path>]
+jarvis tidy [-f | --fix] [--max-lines <n>] [--max-args <n>] [<path> | -p <path>]
 ```
 
 * No argument: checks the current folder.
 * `<path>` (or `-p`, `--path <path>`): checks this folder instead.
 * `-f`, `--fix`: fixes what can be fixed without asking, and reports the rest.
+* `--max-lines <n>`: maximum number of lines per function (default: 30).
+* `--max-args <n>`: maximum number of arguments per function (default: 4).
+
+The two limits go from 1 to 100000 and also accept the `--option=<n>` form. A
+value given on the command line applies to this run only; otherwise the one set
+in `jarvis custom` > **Tidy** is used (`tidy_max_lines` and `tidy_max_args` in
+`.jarvis_config`), also by the check done before a push.
 
 Scans every C / C++ file (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`,
 `.hxx`) of the folder and all its sub-folders, and lists every problem as
@@ -512,8 +547,8 @@ apply to `.c` and `.h` files, the others to every C / C++ file.
 
 | Check                  | Rule                                                                                       |
 |------------------------|--------------------------------------------------------------------------------------------|
-| Arguments              | At most 4 arguments per function.                                                          |
-| Length                 | At most 30 lines per function.                                                             |
+| Arguments              | At most 4 arguments per function (adjustable).                                             |
+| Length                 | At most 30 lines per function (adjustable).                                                |
 | Newline                | Every file ends with a newline.                                                            |
 | `#endif`               | Followed by a comment with exactly the name of its `#if` (ex: `#endif /* DEBUG */`).        |
 | Header guard           | A header starts with `#ifndef <FILE NAME>_H` in upper case (`test.h`: `TEST_H`), followed by `#define` with the same name. |
@@ -539,13 +574,41 @@ nothing by default) is set in `jarvis custom` > **Tidy**.
 ```bash
 jarvis tidy
 jarvis tidy --fix
+jarvis tidy --max-lines 40 --max-args=5
 jarvis tidy ../EPITA-TPs
 j t
 ```
 
 
 
-## Find Command
+## List Command
+
+Show the folder tree, stopping at the repositories.
+
+```bash
+jarvis list [root | <path> | -p <path>]
+```
+
+* No argument (or `root`): lists the root repository.
+* `<path>` (or `-p`, `--path <path>`): lists this folder instead.
+
+It looks like the `tree` command, but repositories are marked `[repo]` and their
+content is not shown. Hidden files are skipped and links are not followed.
+
+```text
+/home/user/EPITA-TPs
+├── README.md
+└── S1
+    ├── B1
+    │   └── my_repository [repo]
+    └── B2
+
+3 folders, 1 repository, 1 file
+```
+
+---
+
+# Find Command
 
 Locate the local path of a repository without touching it.
 
@@ -628,6 +691,7 @@ typed):
   * **warn**: if problems are found, you choose to push anyway or to cancel.
   * **fix**: names, comments and newlines are fixed in the files, the other
     problems are reported.
+  * **Lines** / **Arguments**: the maximum per function (default: 30 and 4).
 * **Reset**: go back to the default organization.
 * **Save**: applies the changes to your existing repositories (they are moved) and pushes the root repository.
 * **Quit**: applies the changes to your existing repositories, without pushing.
@@ -657,7 +721,9 @@ cleaned repository.
 jarvis erase
 ```
 
-The command asks for confirmation before deleting anything. The backup push
+The command asks for confirmation before deleting anything. With backups
+disabled, the backup and the result are only local commits, and the files of the
+repositories inside are lost. The backup push
 replaces remote-only commits. Ignored files are not included in the backup.
 If needed, the command prints the Git command to restore the backed-up files.
 
@@ -736,6 +802,10 @@ Remove Jarvis from the system.
 jarvis uninstall
 ```
 
+Removes Jarvis, its data (session, installed dependencies), the `j` shortcut and
+the lines added to your shell startup files (the `PATH` line is kept). Your
+repositories are kept.
+
 ### Confirmation
 
 ```text
@@ -755,6 +825,7 @@ Are you sure you want to uninstall Jarvis? [y/N]
 | `push`      | `ps`     |
 | `format`    | `fm`     |
 | `tidy`      | `t`      |
+| `list`      | `ls`     |
 | `find`      | `f`      |
 | `go`        | `g`      |
 | `update`    | `u`      |
