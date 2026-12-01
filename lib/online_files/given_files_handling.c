@@ -1,16 +1,28 @@
 #include "given_files_handling.h"
 
-// Get the given files
-// 0 : no given files | 1 : given files downloaded | else : error
-int GivenFilesDownload(char *repo_name)
-{
-    // printf("Checking for given files...\n");
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
+#include "get_documents.h"
+#include "info_file.h"
+#include "paths.h"
+#include "ui.h"
+
+#define TEMPORARY_FOLDER "tmp"
+
+// 0 : no given files | 1 : downloaded | else error
+int GivenFilesDownload(const char *repo_name)
+{
     int given_files = GetGivenFiles(repo_name);
 
     if (given_files != 0 && given_files != 1)
     {
-        // printf("Second try to check for given files...\n");
         given_files = GetGivenFiles(repo_name);
     }
 
@@ -24,69 +36,8 @@ int GivenFilesDownload(char *repo_name)
          "Auth again]");
 }
 
-int AddGivenFilesUsefulParts(char *folder_path, pid_t pid)
-{
-    // Create temp
-    char temp_folder[SIZE_OF_STRING];
-    snprintf(temp_folder, SIZE_OF_STRING, "%s/%s", GetSubjectFolderPath(),
-             TEMPORARY_FOLDER);
-
-    mkdir(temp_folder, 0755);
-
-    // Copy given files elements
-    if (UncompressGivenFiles(temp_folder, pid) == 0)
-    {
-        __GivenFilesCopy(temp_folder, folder_path);
-    }
-
-    // Delete temp
-    char remove_temp_command[SIZE_OF_STRING + 8];
-    snprintf(remove_temp_command, sizeof(remove_temp_command), "rm -rf %s",
-             temp_folder);
-
-    if (system(remove_temp_command))
-        errx(EXIT_FAILURE, "ERROR Impossible to delete folders.");
-
-    return EXIT_SUCCESS;
-}
-
-int UncompressGivenFiles(char *folder_path, pid_t pid)
-{
-    int is_given_files_availabes;
-    waitpid(pid, &is_given_files_availabes, 0);
-
-    if (is_given_files_availabes)
-    {
-        UiSuccess("Given files downloaded.");
-    }
-    else
-    {
-        UiInfo("No given files for this TP.");
-        return EXIT_FAILURE;
-    }
-
-    const char *subject_path = GetSubjectFolderPath();
-
-    // Uncompress
-    char command_unzip[SIZE_OF_STRING];
-    snprintf(command_unzip, SIZE_OF_STRING, "tar -xvf %s/%s -C %s/",
-             subject_path, GIVEN_FILES, folder_path);
-
-    if (system(command_unzip))
-        errx(EXIT_FAILURE, "ERROR Impossible to uncompress given files.");
-
-    // Remove Tar file
-    char command_remove[SIZE_OF_STRING];
-    snprintf(command_remove, SIZE_OF_STRING, "rm -rf %s/%s", subject_path,
-             GIVEN_FILES);
-
-    if (system(command_remove))
-        errx(EXIT_FAILURE, "ERROR Impossible to remove given files zip file.");
-
-    return EXIT_SUCCESS;
-}
-
-int __GivenFilesCopy(char *path_folder, char *targer_folder)
+static int __GivenFilesCopy(const char *path_folder,
+                            const char *targer_folder)
 {
     DIR *dir;
     struct dirent *entry;
@@ -104,7 +55,6 @@ int __GivenFilesCopy(char *path_folder, char *targer_folder)
 
     while ((entry = readdir(dir)) != NULL)
     {
-        // Ignore ./ and ../
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
@@ -118,7 +68,6 @@ int __GivenFilesCopy(char *path_folder, char *targer_folder)
         {
             if (S_ISDIR(st.st_mode))
             {
-                // Folder case
                 if (access(path_target, F_OK))
                 {
                     mkdir(path_target, 0755);
@@ -127,7 +76,6 @@ int __GivenFilesCopy(char *path_folder, char *targer_folder)
             }
             else
             {
-                // File case
                 if (access(path_target, F_OK))
                 {
                     FILE *f = fopen(path_target, "w");
@@ -139,5 +87,76 @@ int __GivenFilesCopy(char *path_folder, char *targer_folder)
     }
 
     closedir(dir);
+    return EXIT_SUCCESS;
+}
+
+// Run a program without shell, 0 on success
+static int __RunProgram(char *const argv[])
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+    {
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+
+    int status;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
+static void __RemoveFolder(char *folder)
+{
+    char *remove_command[] = { "rm", "-rf", "--", folder, NULL };
+    if (__RunProgram(remove_command) != 0)
+        errx(EXIT_FAILURE, "ERROR Impossible to delete folders.");
+}
+
+int AddGivenFilesUsefulParts(const char *folder_path, pid_t pid)
+{
+    char temp_folder[SIZE_OF_STRING];
+    snprintf(temp_folder, SIZE_OF_STRING, "%s/%s", GetSubjectFolderPath(),
+             TEMPORARY_FOLDER);
+
+    mkdir(temp_folder, 0755);
+
+    if (UncompressGivenFiles(temp_folder, pid) == 0)
+        __GivenFilesCopy(temp_folder, folder_path);
+
+    __RemoveFolder(temp_folder);
+    return EXIT_SUCCESS;
+}
+
+int UncompressGivenFiles(const char *folder_path, pid_t pid)
+{
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)
+        || WEXITSTATUS(status) > 1)
+    {
+        UiWarning("The given files could not be downloaded.");
+        return EXIT_FAILURE;
+    }
+    if (WEXITSTATUS(status) == 0)
+    {
+        UiInfo("No given files for this TP.");
+        return EXIT_FAILURE;
+    }
+    UiSuccess("Given files downloaded.");
+
+    char archive[SIZE_OF_STRING];
+    snprintf(archive, sizeof(archive), "%s/%s", GetSubjectFolderPath(),
+             GIVEN_FILES);
+
+    char *unzip[] = { "tar", "-xf", archive, "-C", (char *)folder_path, NULL };
+    if (__RunProgram(unzip) != 0)
+        errx(EXIT_FAILURE, "ERROR Impossible to uncompress given files.");
+
+    if (remove(archive) != 0)
+        UiWarning("Impossible to remove %s.", archive);
+
     return EXIT_SUCCESS;
 }

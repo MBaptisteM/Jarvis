@@ -1,8 +1,12 @@
 #include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "choice.h"
 #include "ui.h"
@@ -16,8 +20,7 @@
 // Files in the home folder. LAST_CHECK_FILE must be the same as in main.c.
 #define LAST_CHECK_FILE ".jarvis_last_check"
 #define VERSION_FILE ".jarvis_version"
-// Exists as long as the user refused the automatic update : the update is then
-// never proposed again, until the user runs "jarvis update" by hand.
+// Set when update refused, cleared by manual update
 #define DECLINED_FILE ".jarvis_update_declined"
 
 // Run by bash once this program is gone
@@ -126,8 +129,7 @@ static char *__HomeFile(const char *name)
     return path;
 }
 
-// The check is counted as done now (even if it fails afterwards, so that an
-// offline computer does not wait for the network at each command)
+// Mark check done first, offline not retried each time
 static void __WriteCheckStamp(void)
 {
     char *path = __HomeFile(LAST_CHECK_FILE);
@@ -203,8 +205,7 @@ static void __ClearDeclined(void)
     free(path);
 }
 
-// Ask the user if he wants to update now.
-// 1 : update | 0 : refused | -1 : cannot ask (no terminal, input closed)
+// 1 : update | 0 : refused | -1 : cannot ask
 static int __AskUpdate(void)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
@@ -219,8 +220,7 @@ static int __AskUpdate(void)
     return choice == 0 ? 1 : choice == 1 ? 0 : -1;
 }
 
-// Hash of the last commit pushed on the repository (malloc'd). NULL if it
-// cannot be known (no curl/wget, no network, timeout...) : nothing is said.
+// Latest remote commit hash, NULL if unknown
 static char *__FetchLatestVersion(void)
 {
     const char *command;
@@ -256,8 +256,7 @@ static char *__FetchLatestVersion(void)
     return version;
 }
 
-// Automatic mode only : give back control to the command that was asked.
-// JARVIS_NO_AUTO_UPDATE avoids a new check (and any loop) in the meantime.
+// Auto mode : run asked command, no new check
 static void __RunCommand(char **command)
 {
     setenv("JARVIS_NO_AUTO_UPDATE", "1", 1);
@@ -267,6 +266,8 @@ static void __RunCommand(char **command)
 
 int main(int argc, char *argv[])
 {
+    setenv("JARVIS_UPDATING", "1", 1);
+
     if (argc == 2
         && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0))
     {
@@ -274,17 +275,12 @@ int main(int argc, char *argv[])
         return EXIT_SUCCESS;
     }
 
-    // "update --auto <jarvis> <command and arguments>", started by jarvis
-    // when the last check is older than 24 hours : the command to run again
     char **command = NULL;
     if (argc >= 3 && strcmp(argv[1], "--auto") == 0)
         command = &argv[2];
     else if (argc > 1)
         errx(EXIT_FAILURE, "ERROR Unknown argument %s\n" USAGE, argv[1]);
 
-    // A refusal is final in automatic mode (no network call either). A manual
-    // update re-enables the proposals : the next new version is offered
-    // normally.
     if (command != NULL && __HomeFileExists(DECLINED_FILE))
         __RunCommand(command);
     if (command == NULL)
@@ -295,8 +291,6 @@ int main(int argc, char *argv[])
 
     if (command != NULL)
     {
-        // Nothing to do if the version is known to be the installed one, or
-        // cannot be checked
         char *installed = __ReadInstalledVersion();
         int up_to_date = latest == NULL
             || (installed != NULL && strcmp(installed, latest) == 0);
@@ -308,11 +302,9 @@ int main(int argc, char *argv[])
             __RunCommand(command);
         }
 
-        // The update is never done without the agreement of the user
         int answer = __AskUpdate();
         if (answer <= 0)
         {
-            // 0 : refused, never asked again | -1 : cannot ask, retried later
             if (answer == 0)
                 __SetDeclined();
             free(latest);
@@ -324,14 +316,12 @@ int main(int argc, char *argv[])
     else
         UiInfo("Updating Jarvis (reinstalling the latest version)...");
 
-    // Download first, run after : a failed download changes nothing
     char *path = __CreateTempFile();
     if (!__Download(path) || !__IsNotEmpty(path))
     {
         remove(path);
         if (command != NULL)
         {
-            // The update is not worth blocking the command
             UiWarning("Impossible to download the update, it will be tried "
                       "again later (or run 'jarvis update').");
             __RunCommand(command);
@@ -341,7 +331,6 @@ int main(int argc, char *argv[])
              "Check your connection, then try again.");
     }
 
-    // bash -c RUN_SCRIPT jarvis-update <installer> <version> <file> [command]
     size_t command_size = 0;
     while (command != NULL && command[command_size] != NULL)
         command_size++;

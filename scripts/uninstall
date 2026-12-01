@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ui_panel() {
+    local kind=$1
+    local title=$2
+    shift 2
+
+    local border_color=""
+    local title_color=""
+    local reset=""
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+        reset=$'\033[0m'
+        case "$kind" in
+            success) border_color=$'\033[32m'; title_color=$'\033[1;32m' ;;
+            question) border_color=$'\033[90m'; title_color=$'\033[1m' ;;
+            *) border_color=$'\033[90m'; title_color=$'\033[1m' ;;
+        esac
+    fi
+
+    local width=${#title}
+    local line
+    local i
+    for line in "$@"; do
+        if (( ${#line} > width )); then
+            width=${#line}
+        fi
+    done
+    (( width += 2 ))
+
+    printf '%s╭─ %s%s%s ' "$border_color" "$title_color" "$title" "$reset"
+    local dashes=$(( width - ${#title} - 3 ))
+    if (( dashes < 1 )); then
+        dashes=1
+    fi
+    printf '%s' "$border_color"
+    for ((i = 0; i < dashes; i++)); do
+        printf '─'
+    done
+    printf '╮%s\n' "$reset"
+
+    for line in "$@"; do
+        printf '%s│%s %s%*s %s│%s\n' "$border_color" "$reset" "$line" \
+            "$(( width - ${#line} - 2 ))" '' "$border_color" "$reset"
+    done
+
+    printf '%s╰' "$border_color"
+    for ((i = 0; i < width; i++)); do
+        printf '─'
+    done
+    printf '╯%s\n' "$reset"
+}
+
+ui_panel info "Uninstalling" "Uninstalling Jarvis..."
+
+
+BIN_PATH="$HOME/.local/bin/jarvis"
+J_PATH="$HOME/.local/bin/j"
+LIB_PATH="$HOME/.local/lib/jarvis"
+COMP_DIR="$HOME/.local/share/bash-completion/completions"
+EPITA_DATA_PATH="$HOME/afs/.confs/jarvis"
+EPITA_INSTALL_SH="$HOME/afs/.confs/install.sh"
+
+# Every place where an install may have put data
+DATA_PATHS=()
+for path in "$HOME/.config/.jarvis" "$HOME/.jarvis" "$EPITA_DATA_PATH"; do
+    if [[ -e "$path" || -L "$path" ]]; then
+        DATA_PATHS+=("$path")
+    fi
+done
+
+panel_lines=(
+    "This action will remove:"
+    "  - $BIN_PATH"
+    "  - $LIB_PATH"
+    "  - $COMP_DIR/jarvis"
+)
+for path in "${DATA_PATHS[@]}"; do
+    panel_lines+=("  - $path")
+done
+panel_lines+=("Your repositories (EPITA-TPs) are kept.")
+ui_panel info "Uninstall" "${panel_lines[@]}"
+
+ui_panel question "Question" \
+    "Are you sure you want to uninstall Jarvis? (y/N):"
+printf "> "
+confirm=""
+IFS= read -r confirm || true
+
+if [[ ! "$confirm" =~ ^([yY]|[yY][eE][sS])$ ]]; then
+    ui_panel info "Info" "Uninstall cancelled."
+    exit 0
+fi
+
+# Drop the lines added by the installer, other lines untouched
+clean_startup_file() {
+    local file=$1 tmp
+    [ -f "$file" ] || return 0
+    tmp=$(mktemp)
+    grep -Fvx \
+        -e '[ -r "$HOME/.local/lib/jarvis/jarvis.bash" ] && . "$HOME/.local/lib/jarvis/jarvis.bash"' \
+        -e 'source "$HOME/.local/lib/jarvis/jarvis.fish"' \
+        -e '[ -x "$HOME/.local/bin/jarvis" ] || sh "$HOME/.jarvis/restore"' \
+        -e 'test -x "$HOME/.local/bin/jarvis"; or sh "$HOME/.jarvis/restore"' \
+        "$file" > "$tmp" || true
+    cmp -s "$tmp" "$file" || cat "$tmp" > "$file"
+    rm -f "$tmp"
+}
+
+for file in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile" \
+    "$HOME/.config/fish/config.fish"; do
+    clean_startup_file "$file"
+done
+
+# "j" only if it is the Jarvis shortcut
+if [ -f "$J_PATH" ] && grep -q '^# Jarvis shortcut' "$J_PATH"; then
+    rm -f "$J_PATH" "$COMP_DIR/j"
+fi
+
+# EPITA : remove jarvis from the dotfiles list
+if [ -f "$EPITA_INSTALL_SH" ]; then
+    sed -E -i '/^(dot_list|do_list)="/ { s/([" ])jarvis([" ])/\1\2/; s/=" /="/; s/ "$/"/; s/  +/ /g; }' \
+        "$EPITA_INSTALL_SH"
+fi
+
+rm -f "$BIN_PATH" "$COMP_DIR/jarvis" \
+    "$HOME/.jarvis_version" "$HOME/.jarvis_last_check"
+rm -rf "$LIB_PATH"
+if ((${#DATA_PATHS[@]})); then
+    rm -rf "${DATA_PATHS[@]}"
+fi
+
+ui_panel success "Success" "Jarvis has been uninstalled successfully."

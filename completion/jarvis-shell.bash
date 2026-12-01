@@ -16,3 +16,11 @@ jarvis() {
         command jarvis "$@"
     fi
 }
+
+# "j" shortcut must change directory too
+if [ -f "$HOME/.local/bin/j" ] \
+    && grep -q '^# Jarvis shortcut' "$HOME/.local/bin/j" 2>/dev/null; then
+    j() {
+        jarvis "$@"
+    }
+fi

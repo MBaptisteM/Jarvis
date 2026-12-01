@@ -1,4 +1,12 @@
-#include "erase.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "repo_push.h"
+#include "root_repo.h"
+#include "tree_structure.h"
+#include "ui.h"
 
 static int __IsGitRoot(void)
 {
@@ -33,7 +41,6 @@ static int __GetHeadHash(char *hash, size_t hash_size)
 
 static void __PrintRestoreCommand(const char *root_path, const char *hash)
 {
-    // Path between single quotes, every ' becomes '\''
     char *quoted = malloc(4 * strlen(root_path) + 3);
     if (quoted == NULL)
         err(EXIT_FAILURE, "malloc");
@@ -66,7 +73,7 @@ int main(int argc, char *argv[])
     if (argc > 1 && argv[1] != NULL)
         errx(EXIT_FAILURE, "Usage: jarvis erase");
 
-    char *root_path = GetTPsPath();
+    char *root_path = RootFind();
     if (root_path == NULL)
         errx(EXIT_FAILURE, "ERROR Impossible to find the root repository");
 
@@ -78,11 +85,19 @@ int main(int argc, char *argv[])
              "%s",
              root_path);
 
-    UiWarning("This will push a backup, delete all content in the root "
-              "repository except .git, and push the cleaned repository:\n%s\n\n"
-              "The backup push replaces remote-only commits. Ignored files are "
-              "not included in the Git backup.",
-              root_path);
+    if (RootHasBackup(root_path))
+        UiWarning("This will push a backup, delete all content in the root "
+                  "repository except .git, and push the cleaned repository:\n"
+                  "%s\n\nThe backup push replaces remote-only commits. Ignored "
+                  "files are not included in the Git backup.",
+                  root_path);
+    else
+        UiWarning("This will commit a backup, delete all content in the root "
+                  "repository except .git, and commit the result:\n%s\n\n"
+                  "Backups are disabled : nothing is sent anywhere. Ignored "
+                  "files and the files of the repositories inside are NOT in "
+                  "the commit, they will be lost.",
+                  root_path);
     printf("Continue? [y/N] ");
     fflush(stdout);
 
@@ -108,7 +123,7 @@ int main(int argc, char *argv[])
              "ERROR Could not identify the root backup commit; nothing was "
              "deleted");
 
-    if (CleanFolder(".") != EXIT_SUCCESS)
+    if (CleanFolder(root_path) != EXIT_SUCCESS)
     {
         __PrintRestoreCommand(root_path, backup_hash);
         free(root_path);

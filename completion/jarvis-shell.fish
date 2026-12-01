@@ -24,3 +24,11 @@ function jarvis
         command jarvis
     end
 end
+
+# "j" shortcut must change directory too
+if test -f "$HOME/.local/bin/j"
+    and grep -q '^# Jarvis shortcut' "$HOME/.local/bin/j" 2>/dev/null
+    function j
+        jarvis $argv
+    end
+end
