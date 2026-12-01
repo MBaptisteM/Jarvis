@@ -1,14 +1,13 @@
-#pragma once
+#ifndef SUBJECT_HANDLING_H
+#define SUBJECT_HANDLING_H
 
-#include <err.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 
-#include "get_documents.h"
-#include "ui.h"
+// EXIT_SUCCESS when the subject was downloaded
+int SubjectDownload(const char *repo_name);
+// Wait for the download "pid", create the tree written in the subject
+int CreateSubjectElements(const char *repo_path, pid_t pid);
+// Modules of the subject title (malloc'd), NULL if unknown
+char *GetSubjectModules(const char *subject_path);
 
-int SubjectDownload(char *repo_name);
-int CreateSubjectElements(char *repo_path, pid_t pid);
-char *GetSubjectModules(char *subject_path);
+#endif /* SUBJECT_HANDLING_H */

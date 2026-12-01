@@ -1,8 +1,9 @@
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
-#include "TPs_handler.h"
 #include "format_handler.h"
+#include "ui.h"
 
 #define USAGE "Usage: jarvis format [<path> | -p <path>]"
 
@@ -15,7 +16,6 @@ int main(int argc, char *argv[])
     {
         const char *value = argv[k];
 
-        // -p <path>, --path <path>, --path=<path>
         if (strcmp(argv[k], "-p") == 0 || strcmp(argv[k], "--path") == 0)
         {
             if (k + 1 >= argc)

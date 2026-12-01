@@ -10,23 +10,45 @@ BOLD='\033[1m'
 
 echo -e "${CYAN}${BOLD}>>> Starting the installation process...${NC}\n"
 
-export PATH="$HOME/.nix-profile/bin:$HOME/.local/state/nix/profiles/profile/bin:$PATH"
-if ! command -v git >/dev/null 2>&1; then
-    git_installed=0
-    # "nix profile add" only exists in recent Nix, older ones use "install"
-    if command -v nix >/dev/null 2>&1 \
-        && { nix profile add nixpkgs#git || nix profile install nixpkgs#git; }; then
-        git_installed=1
-    elif command -v apt-get >/dev/null 2>&1; then
-        if [ "$(id -u)" -eq 0 ]; then
-            apt-get install -y git && git_installed=1
-        elif command -v sudo >/dev/null 2>&1; then
-            sudo apt-get install -y git && git_installed=1
-        fi
+NIX_PATHS="$HOME/.nix-profile/bin:$HOME/.local/state/nix/profiles/profile/bin"
+export PATH="$NIX_PATHS:$PATH"
+
+# Git only : the cloned repository handles the other dependencies
+install_git()
+{
+    local sudo=""
+    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+        sudo="sudo"
     fi
-    export PATH="$HOME/.nix-profile/bin:$HOME/.local/state/nix/profiles/profile/bin:$PATH"
-    if [ "$git_installed" -ne 1 ] || ! command -v git >/dev/null 2>&1; then
-        echo -e "${RED}${BOLD}Error:${NC} Git is required. Install it with: sudo apt install git (or: nix profile add nixpkgs#git)"
+    if command -v apt-get >/dev/null 2>&1; then
+        $sudo apt-get install -y git \
+            || { $sudo apt-get update && $sudo apt-get install -y git; }
+    elif command -v dnf >/dev/null 2>&1; then
+        $sudo dnf install -y git
+    elif command -v pacman >/dev/null 2>&1; then
+        $sudo pacman -S --needed --noconfirm git
+    elif command -v zypper >/dev/null 2>&1; then
+        $sudo zypper --non-interactive install git
+    else
+        return 1
+    fi
+}
+
+# Nix first on NixOS / EPITA, native package manager first elsewhere
+if ! command -v git >/dev/null 2>&1; then
+    # stdin is the script itself with "curl | bash" : never read it
+    if [ -e /etc/NIXOS ] || [ -d "$HOME/afs" ]; then
+        nix profile add nixpkgs#git </dev/null \
+            || nix profile install nixpkgs#git </dev/null \
+            || install_git </dev/null || true
+    else
+        install_git </dev/null \
+            || nix profile add nixpkgs#git </dev/null \
+            || nix profile install nixpkgs#git </dev/null || true
+    fi
+    hash -r
+    if ! command -v git >/dev/null 2>&1; then
+        echo -e "${RED}${BOLD}Error:${NC} Git is required. Install it with your package manager, then retry."
         exit 1
     fi
 fi
@@ -49,6 +71,6 @@ fi
 echo -e "${CYAN}[3/3]${NC} Running the setup...\n"
 cd "$TMP_DIR"
 chmod +x ./install
-./install
+./install </dev/null
 
 echo -e "\n${GREEN}${BOLD}>>> Installation finished successfully!${NC}"

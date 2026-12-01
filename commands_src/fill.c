@@ -1,4 +1,35 @@
-#include "fill.h"
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "counter.h"
+#include "course.h"
+#include "get_documents.h"
+#include "info_file.h"
+#include "paths.h"
+#include "repo_push.h"
+#include "root_repo.h"
+#include "ui.h"
+
+#define FILL_BUFFER 1024
+#define FILL_NAME_MAX 128
+#define FILL_SEARCH_DEPTH 6
+#define FILL_BAR_WIDTH 30
+#define FILL_DEFAULT_JOBS 8
+#define FILL_MAX_JOBS 64
 
 // jarvis fill [old | all | current | <project>]
 
@@ -195,9 +226,7 @@ static int __IsOneOf(const char *argument, const char *const *names)
     return 0;
 }
 
-// The project name ends up in a shell command (page download) and in a folder
-// name : keep it strictly to letters, digits, '-', '_' and '.'. Accepts
-// "/epita-ing", "epita-ing/" or the full url of the project page.
+// Strict chars : name used in shell and folder
 static void __ParseProject(const char *argument, char *project, size_t size)
 {
     const char *start = argument;
@@ -247,8 +276,7 @@ static Scope __ParseScope(const char *argument, char *project, size_t size)
     return SCOPE_PROJECT;
 }
 
-// Download a page of the forge in ~/.jarvis/<file_name> and return its content
-// (malloc'd), NULL if it could not be downloaded. Never stops the program.
+// Download forge page, NULL on failure
 static char *__FetchPage(const char *url, const char *file_name)
 {
     char *dot_jarvis = NULL;
@@ -258,7 +286,6 @@ static char *__FetchPage(const char *url, const char *file_name)
     char *file_path = __Join(dot_jarvis, file_name);
     free(dot_jarvis);
 
-    // Never read a page left by a previous run
     remove(file_path);
 
     char url_copy[FILL_BUFFER];
@@ -266,9 +293,9 @@ static char *__FetchPage(const char *url, const char *file_name)
     snprintf(url_copy, sizeof(url_copy), "%s", url);
     snprintf(name_copy, sizeof(name_copy), "%s", file_name);
 
-    int result = DowloadPage(url_copy, name_copy);
+    int result = DownloadPage(url_copy, name_copy);
     if (result != EXIT_SUCCESS)
-        result = DowloadPage(url_copy, name_copy);
+        result = DownloadPage(url_copy, name_copy);
 
     char *content = result == EXIT_SUCCESS ? __ReadFile(file_path) : NULL;
     if (content == NULL)
@@ -281,8 +308,7 @@ static char *__FetchPage(const char *url, const char *file_name)
     return content;
 }
 
-// The "Finished" title of a page (a text node alone in its tag). Everything
-// written after it is a finished activity. NULL if there is none.
+// "Finished" title : later activities are done
 static const char *__FinishedMarker(const char *page)
 {
     const char *cursor = page;
@@ -357,7 +383,6 @@ static const char *__NextProject(const char *from, char **href, char **title)
         *href = value;
         *title = NULL;
 
-        // <div class="project__title">TITLE</div>, before the next anchor
         const char *next_anchor = strstr(end, "<a ");
         const char *label = strstr(end, "class=\"project__title\">");
         if (label != NULL && (next_anchor == NULL || label < next_anchor))
@@ -483,27 +508,6 @@ static char *__LoginFromGit(void)
     return login;
 }
 
-// Same rule as clone.c : <letters>-<3 digits>-<letter>-<2 digits>-<4 digits>
-// (ex : prog-205-p-01-2030). Only used to tell the user where the repository
-// goes, clone.c decides for real.
-static int __HasCourseId(const char *id)
-{
-    size_t i = 0;
-    while (isalpha((unsigned char)id[i]))
-        i++;
-
-    const char *p = id + i;
-    return i > 0 && strlen(p) == 14 && p[0] == '-'
-        && isdigit((unsigned char)p[1]) && isdigit((unsigned char)p[2])
-        && isdigit((unsigned char)p[3]) && p[4] == '-'
-        && isalpha((unsigned char)p[5]) && p[6] == '-'
-        && isdigit((unsigned char)p[7]) && isdigit((unsigned char)p[8])
-        && p[9] == '-' && isdigit((unsigned char)p[10])
-        && isdigit((unsigned char)p[11]) && isdigit((unsigned char)p[12])
-        && isdigit((unsigned char)p[13])
-        && ((p[2] - '0') * 10 + (p[3] - '0')) >= 1;
-}
-
 // login@git.forge.epita.fr:p/<tenant>/<id>/<tenant>-<id>-<login>.git
 static char *__BuildGitUrl(const Repo *repo, const char *login)
 {
@@ -532,8 +536,6 @@ static int __RemoteExists(const char *url)
             dup2(null_fd, STDOUT_FILENO);
             dup2(null_fd, STDERR_FILENO);
         }
-        // No setenv here : this runs in a multithreaded process, so only
-        // async-signal-safe calls are allowed between fork and exec
         execlp("env", "env", "GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=no",
                "git", "ls-remote", url, (char *)NULL);
         _exit(EXIT_FAILURE);
@@ -545,8 +547,7 @@ static int __RemoteExists(const char *url)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Is there a folder called <name> in the tree (without entering the
-// repositories) ?
+// Folder <name> in tree, repos not entered
 static int __FindFolder(const char *directory, const char *name, int depth)
 {
     DIR *dir = opendir(directory);
@@ -557,7 +558,6 @@ static int __FindFolder(const char *directory, const char *name, int depth)
     struct dirent *entry;
     while (!found && (entry = readdir(dir)) != NULL)
     {
-        // Also skips ".", ".." and ".git"
         if (entry->d_name[0] == '.')
             continue;
 
@@ -583,10 +583,7 @@ static int __FindFolder(const char *directory, const char *name, int depth)
     return found;
 }
 
-// Is there, in the tree, a folder holding this repository ? It is either still
-// called like the clone (<tenant>-<id>-<login>) or has been renamed by clone
-// (<course core>-<Name>-<modules>, ex : 205-p-05-...), in which case it is a
-// git repository. Repositories are not entered.
+// Folder holding repo, clone name or renamed one
 typedef struct
 {
     const char *original; // <tenant>-<id>-<login>
@@ -643,8 +640,7 @@ static int __ScanTree(const char *directory, const Target *target, int depth)
     return found;
 }
 
-// Submodules declared in the .gitmodules of the root repository (url -> path).
-// Loaded once before the threads start, then only read.
+// Root submodules (url -> path), read only for threads
 typedef struct
 {
     char *url;
@@ -708,7 +704,6 @@ static void __LoadSubmodules(const char *root)
         if (equal == NULL)
             continue;
 
-        // "key = value", both sides trimmed
         char *value = equal + 1;
         while (isspace((unsigned char)*value))
             value++;
@@ -750,35 +745,24 @@ static void __FreeSubmodules(void)
     submodule_count = 0;
 }
 
-// Already cloned : the url is a submodule of the root repository and its folder
-// is still there (this does not depend on the info file), or it is registered
-// in the info file and its folder is still in the tree.
+// Submodule of root or registered, folder still there
 static int __AlreadyCloned(const Repo *repo, const char *login, const char *url,
                            const char *root)
 {
     if (root == NULL)
         return 0;
 
-    // 1. Look at the tree itself, whatever the info file says
     char original[FILL_BUFFER];
     snprintf(original, sizeof(original), "%s-%s-%s", repo->tenant, repo->id,
              login);
 
     Target target = { .original = original };
     target.prefix[0] = '\0';
-    if (__HasCourseId(repo->id))
-    {
-        const char *p = repo->id;
-        while (isalpha((unsigned char)*p))
-            p++;
-        // -207-p-05-2029 -> 207-p-05-
-        snprintf(target.prefix, sizeof(target.prefix), "%.3s-%c-%.2s-", p + 1,
-                 tolower((unsigned char)p[5]), p + 7);
-    }
+    CourseId id;
+    if (ParseCourseId(repo->id, &id) == EXIT_SUCCESS)
+        snprintf(target.prefix, sizeof(target.prefix), "%s-", id.code);
     if (__ScanTree(root, &target, FILL_SEARCH_DEPTH))
         return 1;
-
-    // 2. Registered submodule whose folder is still there
 
     for (size_t i = 0; i < submodule_count; i++)
     {
@@ -805,8 +789,7 @@ static int __AlreadyCloned(const Repo *repo, const char *login, const char *url,
     return found;
 }
 
-// Progress bar : [██████░░░░░░░░░░░░░░░░░░░░░░░░] 12/40 (30%)
-// The messages are printed above the bar, which is always the last line.
+// Progress bar, lock must be held
 
 // The lock must be held
 static void __DrawBar(void)
@@ -849,8 +832,7 @@ static void __PrintLine(const char *color, const char *symbol, const char *fmt,
     fflush(stdout);
 }
 
-// A repository is processed : store its state, advance the bar, say what
-// happened. Called by the thread of the repository.
+// Store state, move bar, report. Called by repo thread
 static void __Finish(Job *job, State state)
 {
     Repo *repo = job->repo;
@@ -878,22 +860,13 @@ static void __Finish(Job *job, State state)
         break;
     }
 
-    // Without a terminal there is no bar : give the progress in the line
     if (!progress.interactive)
         printf("[%zu/%zu]\n", progress.done, progress.total);
     fflush(stdout);
     pthread_mutex_unlock(&progress.lock);
 }
 
-// ---------------------------------------------------------------------------
-// Private working folder of a clone
-//
-// clone writes subject.html and the given files in the subject folder of
-// Jarvis : two clones running at the same time would overwrite each other. So
-// every clone gets its own folder (JARVIS_SUBJECT_DIR) holding links to the
-// files it needs (setup_get_subject, auth.json...), but not to the files that
-// the clone produces.
-// ---------------------------------------------------------------------------
+// Private subject folder per clone, avoids overwrites
 
 static int __RemoveEntry(const char *path, const struct stat *info, int flag,
                          struct FTW *position)
@@ -968,9 +941,7 @@ static int __PrepareSubjectDir(size_t position, char *path, size_t size)
     return result;
 }
 
-// Run "clone <url>" without any question, in its own working folder. Its output
-// goes in a log file (several clones writing in the terminal would be
-// unreadable and would break the bar) : the log is kept only when it fails.
+// Quiet clone in own folder, log kept on failure
 static int __RunClone(const Job *job, const char *url)
 {
     Repo *repo = job->repo;
@@ -1008,8 +979,6 @@ static int __RunClone(const Job *job, const char *url)
             dup2(out_fd, STDERR_FILENO);
         }
 
-        // env instead of setenv : only async-signal-safe calls after a fork
-        // in a multithreaded process
         execlp("env", "env", "JARVIS_FILL=1", project_variable,
                subject_variable, job->clone_path, url, (char *)NULL);
         _exit(127);
@@ -1035,9 +1004,7 @@ static int __RunClone(const Job *job, const char *url)
     return result;
 }
 
-// ---------------------------------------------------------------------------
 // One thread per repository
-// ---------------------------------------------------------------------------
 
 static void __Process(Job *job)
 {
@@ -1057,9 +1024,6 @@ static void __Process(Job *job)
 
 static void *__Worker(void *argument)
 {
-    // A thread exists for every repository, but only a few of them work at the
-    // same time (the forge and the machine do not like 100 simultaneous
-    // connections)
     while (sem_wait(&slots) != 0 && errno == EINTR)
         ;
     __Process(argument);
@@ -1116,7 +1080,6 @@ int main(int argc, char *argv[])
              "ERROR Too many arguments. Usage : jarvis fill [old | all | "
              "current | <project>]");
 
-    // Ask once if the user accepts to be counted (GitHub star)
     CounterAsk();
 
     Scope scope = SCOPE_OLD;
@@ -1124,7 +1087,6 @@ int main(int argc, char *argv[])
     if (argc == 2)
         scope = __ParseScope(argv[1], project, sizeof(project));
 
-    // Home page : the login of the user and the list of his projects
     UiInfo("Reading your projects on the forge...");
     char *home = __FetchPage("", "FillHome.html");
     if (home == NULL)
@@ -1166,7 +1128,6 @@ int main(int argc, char *argv[])
     if (tenants.count == 0)
         errx(EXIT_FAILURE, "ERROR No project found on the home page");
 
-    // Page of every project : its repositories, ongoing then finished
     RepoList repos = { 0 };
     for (size_t i = 0; i < tenants.count; i++)
     {
@@ -1215,27 +1176,18 @@ int main(int argc, char *argv[])
              "again.",
              clone_path);
 
-    // The clone command marks each repository as the current one : keep the
-    // real one
     char *previous_current = NULL;
     if (ReadInfo("current", &previous_current) != EXIT_SUCCESS)
         previous_current = NULL;
 
-    // The root repository must exist before the clones start : they would all
-    // try to create it at the same time otherwise
-    char *root = NULL;
-    if (ReadRootPath(&root) != EXIT_SUCCESS || root == NULL)
-        root = GetOrCreateRepoRoot();
+    char *root = RootEnsure();
     if (root == NULL)
         errx(EXIT_FAILURE,
              "ERROR Impossible to find or create the root "
              "repository");
 
-    // What the root repository already contains (read once, before the threads)
     __LoadSubmodules(root);
 
-    // Folders of the subject files : the real one, and where each clone gets
-    // its private copy
     const char *subject_dir = GetSubjectFolderPath();
     real_subject_dir = realpath(subject_dir, NULL);
     if (real_subject_dir == NULL)
@@ -1272,7 +1224,6 @@ int main(int argc, char *argv[])
     __DrawBar();
     pthread_mutex_unlock(&progress.lock);
 
-    // One thread per repository
     size_t launched = 0;
     for (size_t i = 0; i < repos.count; i++)
     {
@@ -1297,7 +1248,6 @@ int main(int argc, char *argv[])
         if (started[i])
             pthread_join(threads[i], NULL);
 
-    // Leave the bar (100%) on its line
     pthread_mutex_lock(&progress.lock);
     __DrawBar();
     if (progress.interactive)
@@ -1325,11 +1275,10 @@ int main(int argc, char *argv[])
     for (size_t i = 0; i < repos.count; i++)
         counts[repos.items[i].state]++;
 
-    // One push of the root repository for all the clones
     if (counts[STATE_CLONED] > 0)
     {
-        char *root = NULL;
-        if (ReadRootPath(&root) == EXIT_SUCCESS && root != NULL)
+        char *root = RootFind();
+        if (root != NULL)
         {
             if (chdir(root) != 0)
                 UiWarning("Impossible to go in %s.", root);
@@ -1363,7 +1312,9 @@ int main(int argc, char *argv[])
                 continue;
             fprintf(stream, "\nfailed : %s/%s%s", repos.items[i].tenant,
                     repos.items[i].id,
-                    __HasCourseId(repos.items[i].id) ? "" : " (Others)");
+                    ParseCourseId(repos.items[i].id, NULL) == EXIT_SUCCESS
+                        ? ""
+                        : " (Others)");
             if (repos.items[i].log != NULL)
                 fprintf(stream, "\n  log : %s", repos.items[i].log);
         }

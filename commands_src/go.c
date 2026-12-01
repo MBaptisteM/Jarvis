@@ -1,4 +1,17 @@
-#include "go.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#include "choice.h"
+#include "course.h"
+#include "current_handling.h"
+#include "info_file.h"
+#include "root_repo.h"
+#include "tree_structure.h"
+#include "ui.h"
 
 static char **found_paths = NULL;
 static size_t found_count = 0;
@@ -57,61 +70,6 @@ static const char *__BaseName(const char *path, size_t *length)
     return last;
 }
 
-// Same rule as clone.c / find.c : <letters>-<3 digits>-<letter>-<2 digits>-<4
-// digits> (ex : prog-208-p-05-2029). 0 on success, 1 otherwise.
-static int __ParseCourseId(const char *url, int *bimester, char *stubborn)
-{
-    const char *start = url;
-
-    while (1)
-    {
-        const char *end = start;
-        while (*end != '\0' && *end != '/' && *end != ':')
-            end++;
-
-        size_t length = (size_t)(end - start);
-        size_t i = 0;
-        while (i < length && isalpha((unsigned char)start[i]))
-            i++;
-
-        const char *p = start + i;
-        if (i > 0 && length - i == 14 && p[0] == '-'
-            && isdigit((unsigned char)p[1]) && isdigit((unsigned char)p[2])
-            && isdigit((unsigned char)p[3]) && p[4] == '-'
-            && isalpha((unsigned char)p[5]) && p[6] == '-'
-            && isdigit((unsigned char)p[7]) && isdigit((unsigned char)p[8])
-            && p[9] == '-' && isdigit((unsigned char)p[10])
-            && isdigit((unsigned char)p[11]) && isdigit((unsigned char)p[12])
-            && isdigit((unsigned char)p[13]))
-        {
-            int num_bimester = (p[2] - '0') * 10 + (p[3] - '0');
-            if (num_bimester < 1)
-                return 1;
-
-            *bimester = num_bimester;
-
-            size_t k = 0;
-            stubborn[k++] = (char)toupper((unsigned char)p[5]);
-            if (p[7] != '0')
-                stubborn[k++] = p[7];
-            stubborn[k++] = p[8];
-            stubborn[k] = '\0';
-            return 0;
-        }
-
-        if (*end == '\0')
-            break;
-        start = end + 1;
-    }
-
-    return 1;
-}
-
-static int __IsEpitaUrl(const char *url)
-{
-    return strstr(url, "@git.forge.epita.fr") != NULL;
-}
-
 static int __ContainsWord(const char *haystack, const char *word)
 {
     size_t len_haystack = strlen(haystack);
@@ -126,8 +84,7 @@ static int __ContainsWord(const char *haystack, const char *word)
     return 0;
 }
 
-// Every folder whose name contains "word" (does not go inside a match, nor
-// inside .git folders)
+// Folders matching word, skips matches and .git
 static void __SearchTree(const char *path, const char *word)
 {
     DIR *dir = opendir(path);
@@ -199,23 +156,16 @@ static void __CollectCurrent(const char *root)
 static int __CollectKnown(const char *repo_arg, const char *root)
 {
     char *repo_name;
-    if (ReadInfo((char *)repo_arg, &repo_name))
+    if (!IsEpitaUrl(repo_arg) || ReadInfo(repo_arg, &repo_name))
         return 0;
     __Trim(repo_name);
 
-    char *path = __Join(root, repo_name);
-    if (access(path, F_OK) != 0)
-    {
-        char *parent = FindFileBFS(repo_name);
-        free(path);
-        path = parent == NULL ? NULL : __Join(parent, repo_name);
-        free(parent);
-        if (path == NULL)
-            errx(EXIT_FAILURE,
-                 "ERROR Impossible to find the repository %s locally (try to "
-                 "re-clone it)",
-                 repo_name);
-    }
+    char *path = LocateRepository(root, repo_arg, repo_name);
+    if (path == NULL)
+        errx(EXIT_FAILURE,
+             "ERROR Impossible to find the repository %s locally (try to "
+             "re-clone it)",
+             repo_name);
 
     __AddPath(path);
     free(path);
@@ -223,74 +173,48 @@ static int __CollectKnown(const char *repo_arg, const char *root)
     return 1;
 }
 
-// EPITA url not registered : recompute its expected place in the tree
+// EPITA url not registered : look in its course folder
 static void __CollectEpitaUrl(const char *url, const char *root)
 {
-    int bimester;
-    char stubborn[64];
-
-    if (__ParseCourseId(url, &bimester, stubborn) != 0)
-    {
-        // "Others" : the folder keeps the name of the git repository
-        size_t name_len;
-        const char *name = __BaseName(url, &name_len);
-        char *folder_name = strndup(name, name_len);
-        if (folder_name == NULL)
-            err(EXIT_FAILURE, "strndup");
-
-        char *others_name = GetOthersFolderName();
-        char *others = __Join(root, others_name);
-        free(others_name);
-        char *repo = __Join(others, folder_name);
-        if (IsDirectory(repo))
-            __AddPath(repo);
-
-        free(repo);
-        free(others);
-        free(folder_name);
-        return;
-    }
-
-    // Layers chosen with "jarvis custom" (Year / Semester / Bimester), maybe
-    // none
-    char *target = strdup(root);
+    char folder[SIZE_OF_STRING];
+    CourseFolder(url, folder, sizeof(folder));
+    char *target = folder[0] != '\0' ? __Join(root, folder) : strdup(root);
     if (target == NULL)
         err(EXIT_FAILURE, "strdup");
 
-    char *folders[3];
-    size_t folder_count = GetLayerFolders(bimester, folders);
-    for (size_t i = 0; i < folder_count; i++)
+    CourseId id;
+    if (ParseCourseId(url, &id) == EXIT_SUCCESS)
     {
-        char *next = __Join(target, folders[i]);
-        free(target);
-        free(folders[i]);
-        target = next;
-    }
-
-    DIR *dir = opendir(target);
-    if (dir != NULL)
-    {
-        size_t len_stubborn = strlen(stubborn);
+        DIR *dir = opendir(target);
         struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL)
+        while (dir != NULL && (entry = readdir(dir)) != NULL)
         {
-            if (strncasecmp(entry->d_name, stubborn, len_stubborn) != 0
-                || entry->d_name[len_stubborn] != '-')
+            if (!IsCourseFolder(entry->d_name, &id))
                 continue;
-
             char *full_path = __Join(target, entry->d_name);
             if (IsDirectory(full_path))
                 __AddPath(full_path);
             free(full_path);
         }
-        closedir(dir);
+        if (dir != NULL)
+            closedir(dir);
+    }
+
+    if (found_count == 0)
+    {
+        size_t length;
+        const char *name = __BaseName(url, &length);
+        char *folder_name = strndup(name, length);
+        if (folder_name == NULL)
+            err(EXIT_FAILURE, "strndup");
+        __SearchTree(target, folder_name);
+        free(folder_name);
     }
 
     free(target);
 }
 
-// Let the user pick one of the found folders. The menu is drawn on stderr so
-// that stdout only carries the final path.
+// Menu on stderr, stdout keeps only final path
 static const char *__ChooseOne(const char *root)
 {
     if (found_count == 1)
@@ -333,8 +257,8 @@ static const char *__ChooseOne(const char *root)
 
 int main(int argc, char *argv[])
 {
-    char *root;
-    if (ReadRootPath(&root))
+    char *root = RootFind();
+    if (root == NULL)
         errx(EXIT_FAILURE,
              "ERROR Impossible to find the root repository (did you clone "
              "anything yet?)");
@@ -346,7 +270,7 @@ int main(int argc, char *argv[])
         __CollectCurrent(root);
     else if (!__CollectKnown(argv[1], root))
     {
-        if (__IsEpitaUrl(argv[1]))
+        if (IsEpitaUrl(argv[1]))
             __CollectEpitaUrl(argv[1], root);
         else
             __SearchTree(root, argv[1]);
@@ -389,8 +313,6 @@ int main(int argc, char *argv[])
         err(EXIT_FAILURE, "execl(%s)", shell);
     }
 
-    // Output captured by a shell function ($(jarvis go ...)) : the path is the
-    // last line of stdout, the function does the real "cd" in the user's shell
     printf("%s\n", target);
 
     for (size_t i = 0; i < found_count; i++)

@@ -1,19 +1,13 @@
-#pragma once
+#ifndef GIVEN_FILES_HANDLING_H
+#define GIVEN_FILES_HANDLING_H
 
-#include <dirent.h>
-#include <err.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 
-#include "get_documents.h"
-#include "ui.h"
+// 1 : given files downloaded | 0 : none, exits on error
+int GivenFilesDownload(const char *repo_name);
+// Wait for the download "pid", add the missing files only
+int AddGivenFilesUsefulParts(const char *folder_path, pid_t pid);
+// Wait for the download "pid", extract in the folder
+int UncompressGivenFiles(const char *folder_path, pid_t pid);
 
-#define SIZE_OF_STRING 512
-#define TEMPORARY_FOLDER "tmp"
-
-int GivenFilesDownload(char *repo_name);
-int AddGivenFilesUsefulParts(char *folder_path, pid_t pid);
-int UncompressGivenFiles(char *folder_path, pid_t pid);
-int __GivenFilesCopy(char *path_folder, char *targer_folder);
+#endif /* GIVEN_FILES_HANDLING_H */

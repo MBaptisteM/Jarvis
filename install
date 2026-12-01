@@ -76,88 +76,50 @@ ui_panel() {
 
 ui_panel info "Install" "Installing Jarvis..."
 
-NIX_PROFILE_PATH="$HOME/.nix-profile/bin:$HOME/.local/state/nix/profiles/profile/bin"
-export PATH="$NIX_PROFILE_PATH:$PATH"
+# OS detection and package installation
+SOURCE_PATH="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/platform.sh
+. "$SOURCE_PATH/scripts/platform.sh"
+cd "$SOURCE_PATH"
 
-missing_packages=()
-if ! command -v make >/dev/null 2>&1; then
-    missing_packages+=("nixpkgs#gnumake")
-elif ! make --version 2>/dev/null | grep -q '^GNU Make'; then
-    missing_packages+=("nixpkgs#gnumake")
-fi
-if ! command -v cc >/dev/null 2>&1; then
-    missing_packages+=("nixpkgs#gcc")
-fi
-if ! command -v git >/dev/null 2>&1; then
-    missing_packages+=("nixpkgs#git")
-fi
-
-# "nix profile add" only exists in recent Nix, older ones use "install"
-nix_install() {
-    nix profile add "$@" >/dev/null 2>&1 || nix profile install "$@" >/dev/null
-}
-
-# nixpkgs#gnumake -> make, nixpkgs#gcc -> gcc, nixpkgs#git -> git
-apt_install() {
-    local apt_packages=() package
-    for package in "$@"; do
-        package=${package#nixpkgs#}
-        [ "$package" = gnumake ] && package=make
-        apt_packages+=("$package")
-    done
-    command -v apt-get >/dev/null 2>&1 || return 1
-    if [ "$(id -u)" -eq 0 ]; then
-        apt-get install -y "${apt_packages[@]}" >/dev/null
-    elif command -v sudo >/dev/null 2>&1; then
-        sudo apt-get install -y "${apt_packages[@]}" >/dev/null
-    else
-        return 1
-    fi
-}
-
-if ((${#missing_packages[@]})); then
-    # Every install method is tried : the one that is not expected can work
-    # when the environment is not the one that was deduced
-    installed=0
-    if command -v nix >/dev/null 2>&1 && nix_install "${missing_packages[@]}"; then
-        installed=1
-    elif apt_install "${missing_packages[@]}"; then
-        installed=1
-    fi
-    if [ "$installed" -ne 1 ]; then
-        ui_panel error "Installation failed" \
-            "Could not install the required build tools with Nix or apt." \
-            "Install make, cc (gcc) and git manually, then run the installer again."
-        exit 1
-    fi
-    export PATH="$NIX_PROFILE_PATH:$PATH"
-fi
-
-for required_command in make cc git; do
-    if ! command -v "$required_command" >/dev/null 2>&1; then
-        ui_panel error "Missing build tool" \
-            "Required command '$required_command' is unavailable after installing Nix packages."
-        exit 1
-    fi
-done
-if ! make --version 2>/dev/null | grep -q '^GNU Make'; then
-    ui_panel error "Missing build tool" \
-        "GNU Make is unavailable after installing Nix packages."
+if [ "$(uname -s)" != Linux ]; then
+    ui_panel error "Unsupported system" "Jarvis only supports Linux."
     exit 1
 fi
 
+gnu_make()
+{
+    make --version 2>/dev/null | grep -q '^GNU Make'
+}
+
+# Build tools : name, then check command
+require_tool()
+{
+    local name=$1
+    shift
+    if ! platform_install_until "$name" "$@"; then
+        ui_panel error "Installation failed" \
+            "Could not install '$name'." \
+            "Install it manually: $(platform_hint "$name")" \
+            "Then run the installer again."
+        exit 1
+    fi
+}
+
+require_tool make gnu_make
+require_tool gcc command -v cc
+require_tool git command -v git
+
 ui_panel info "Build" "Building Jarvis..."
+# Objects built on another system must not be reused
+make --silent clean
 make --silent
 
 BIN_PATH="$HOME/.local/bin"
 LIB_PATH="$HOME/.local/lib/jarvis"
 COMP_PATH="$HOME/.local/share/bash-completion/completions"
 
-# EPITA environment: the local home is wiped on reboot, only ~/afs persists.
-# Detected by the presence of the ~/afs folder.
-is_epita_env() {
-    [ -d "$HOME/afs" ]
-}
+# EPITA environment (~/afs) : the local home is wiped on reboot
 
 if is_epita_env; then
     # Real data lives on AFS, ~/.jarvis is a symlink to it
@@ -211,6 +173,8 @@ done
 cp bin/jarvis "$BIN_PATH/"
 cp -R commands/. "$LIB_PATH/cmd/"
 cp -R subject/. "$JARVIS_DATA_PATH/subject/"
+cp scripts/platform.sh "$JARVIS_DATA_PATH/subject/"
+chmod +x "$JARVIS_DATA_PATH/subject/setup_get_subject"
 cp completion/jarvis.bash "$COMP_PATH/jarvis"
 cp completion/jarvis-shell.bash "$LIB_PATH/jarvis.bash"
 cp completion/jarvis-shell.fish "$LIB_PATH/jarvis.fish"
@@ -338,3 +302,33 @@ ui_panel success "Installation complete" \
     "Added ~/.local/bin to PATH and enabled shell navigation in $startup_file; this takes effect in new shells." \
     "$shortcut_status"
 
+# Sign in right away : first install only, with a terminal to answer on
+# JARVIS_ROOT_DIR : where the root repository goes (default : persistent home)
+first_authentication() {
+    [ -z "${JARVIS_UPDATING:-}" ] || return 0
+    [ -z "${JARVIS_SKIP_AUTH:-}" ] || return 0
+    [ ! -f "$JARVIS_DATA_PATH/subject/auth.json" ] || return 0
+
+    if [[ ! -t 1 ]] || ! { : </dev/tty; } 2>/dev/null; then
+        ui_panel warning "Authentication" \
+            "No terminal available: run 'jarvis auth' to finish the setup."
+        return 0
+    fi
+
+    local root_dir="$HOME"
+    if is_epita_env; then
+        root_dir="$HOME/afs"
+    fi
+    root_dir="${JARVIS_ROOT_DIR:-$root_dir}"
+
+    ui_panel info "Authentication" \
+        "Signing in to the forge..." \
+        "A new root repository would be created in $root_dir"
+    if ! (cd "$root_dir" && PATH="$BIN_PATH:$PATH" JARVIS_NO_AUTO_UPDATE=1 \
+        "$BIN_PATH/jarvis" auth </dev/tty); then
+        ui_panel warning "Authentication" \
+            "The setup is not finished: run 'jarvis auth' to try again."
+    fi
+}
+
+first_authentication

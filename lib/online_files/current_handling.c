@@ -1,9 +1,18 @@
 #include "current_handling.h"
 
-#include <ctype.h>
+#include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <strings.h>
 #include <unistd.h>
+
+#include "choice.h"
+#include "get_documents.h"
+#include "info_file.h"
+#include "paths.h"
+#include "ui.h"
 
 int IsCurrentKeyword(const char *argument)
 {
@@ -13,11 +22,11 @@ int IsCurrentKeyword(const char *argument)
         || strcasecmp(argument, "curr") == 0;
 }
 
-// Spinner : "<frame> <label>" redrawn on one line while the pages are loaded,
-// instead of one panel per downloaded page. Without a terminal, the label is
-// only written once.
+// One line spinner while pages load
 
 #define SPINNER_FRAME_US 100000
+#define PAGES_MAX 256
+#define REPOS_MAX 512
 
 static pthread_t spinner_thread;
 static int spinner_active = 0;
@@ -70,7 +79,6 @@ static void __SpinnerStart(const char *label)
         return;
     spinner_active = 1;
 
-    // An error that stops the program must not leave the spinner line behind
     if (!spinner_registered)
     {
         spinner_registered = 1;
@@ -78,25 +86,111 @@ static void __SpinnerStart(const char *label)
     }
 }
 
+static int __PageDownload(const char *url, const char *file_name)
+{
+    int page_result = DownloadPage(url, file_name);
+
+    if (page_result)
+    {
+        page_result = DownloadPage(url, file_name);
+    }
+
+    if (page_result)
+        errx(EXIT_FAILURE,
+             "ERROR Impossible to get the home page (failed twice). [Retry or "
+             "Auth again]");
+
+    return EXIT_SUCCESS;
+}
+
+static char **__ExtractProjects(const char *file_path, int *size)
+{
+    FILE *file = fopen(file_path, "r");
+
+    if (!file)
+    {
+        errx(EXIT_FAILURE, "ERROR Impossible to open the file %s", file_path);
+    }
+
+    char buffer[1024 + 1];
+
+    *size = 0;
+    char **projects_pages = calloc(512, sizeof(char *));
+    if (projects_pages == NULL)
+        err(EXIT_FAILURE, "calloc");
+
+    while (fgets(buffer, 1024, file))
+    {
+        if (strstr(buffer, "Finished"))
+            break;
+
+        char *c = strstr(buffer, "project");
+
+        while (c)
+        {
+            char before = (c == buffer) ? ' ' : *(c - 1);
+            char after = *(c + 7);
+
+            if ((before == ' ' || before == '"' || before == '\'')
+                && (after == ' ' || after == '"' || after == '\''))
+            {
+                char *href = strstr(buffer, "href");
+
+                if (href && *size < REPOS_MAX)
+                {
+                    href += 6;
+
+                    char *page = malloc(SIZE_OF_STRING);
+                    if (page == NULL)
+                    {
+                        fclose(file);
+                        for (int i = 0; i < *size; i++)
+                            free(projects_pages[i]);
+                        free(projects_pages);
+                        err(EXIT_FAILURE, "malloc");
+                    }
+                    int i = 0;
+
+                    while (*href != '\"' && *href != 0
+                           && i < SIZE_OF_STRING - 1)
+                    {
+                        page[i++] = *(href++);
+                    }
+                    page[i] = 0;
+
+                    projects_pages[(*size)++] = page;
+                }
+                break;
+            }
+
+            c = strstr(c + 1, "project");
+        }
+    }
+
+    fclose(file);
+
+    return projects_pages;
+}
+
 typedef struct
 {
     char *url;
     char ***repos_url;
     int *ind_repos;
+    int capacity; // size of repos_url
     pthread_mutex_t *lock;
     int id;
 } ThreadArg;
 
-void *ThreadExtractPages(void *arg)
+// Download one page, append its projects to the shared list
+static void __ExtractLayer(ThreadArg *t_arg, const char *prefix)
 {
-    ThreadArg *t_arg = (ThreadArg *)arg;
-
     char file_name[SIZE_OF_STRING];
-    snprintf(file_name, sizeof(file_name), "%s%d%s", "1Layer", t_arg->id,
+    snprintf(file_name, sizeof(file_name), "%s%d%s", prefix, t_arg->id,
              ".html");
-    PageDownload(t_arg->url, file_name);
+    __PageDownload(t_arg->url, file_name);
 
-    char file_path[strlen(file_name) + SIZE_OF_STRING];
+    char file_path[sizeof(file_name) + SIZE_OF_STRING];
     char *dotjarvis_path = NULL;
     if (GetDotJarvisPath(&dotjarvis_path))
         errx(EXIT_FAILURE, "ERROR Impossible to find the .jarvis file");
@@ -106,56 +200,37 @@ void *ThreadExtractPages(void *arg)
     pthread_mutex_lock(t_arg->lock);
 
     int size_projects;
-    char **list_projects = ExtractProjects(file_path, &size_projects);
+    char **list_projects = __ExtractProjects(file_path, &size_projects);
     for (int i = 0; i < size_projects; i++)
     {
-        (*t_arg->repos_url)[(*t_arg->ind_repos)++] = list_projects[i];
-    }
-
-    free(list_projects);
-
-    pthread_mutex_unlock(t_arg->lock);
-
-    free(t_arg);
-    return NULL;
-}
-
-void *ThreadExtractURL(void *arg)
-{
-    ThreadArg *t_arg = (ThreadArg *)arg;
-
-    char file_name[SIZE_OF_STRING];
-    snprintf(file_name, sizeof(file_name), "%s%d%s", "2Layer", t_arg->id,
-             ".html");
-    PageDownload(t_arg->url, file_name);
-
-    char file_path[strlen(file_name) + SIZE_OF_STRING];
-    char *dotjarvis_path = NULL;
-    if (GetDotJarvisPath(&dotjarvis_path))
-        errx(EXIT_FAILURE, "ERROR Impossible to find the .jarvis file");
-    snprintf(file_path, sizeof(file_path), "%s/%s", dotjarvis_path, file_name);
-    free(dotjarvis_path);
-
-    pthread_mutex_lock(t_arg->lock);
-
-    int size_projects;
-    char **list_projects = ExtractProjects(file_path, &size_projects);
-    for (int i = 0; i < size_projects; i++)
-    {
-        (*t_arg->repos_url)[(*t_arg->ind_repos)++] = list_projects[i];
+        if (*t_arg->ind_repos < t_arg->capacity)
+            (*t_arg->repos_url)[(*t_arg->ind_repos)++] = list_projects[i];
+        else
+            free(list_projects[i]);
     }
     free(list_projects);
 
     pthread_mutex_unlock(t_arg->lock);
+}
 
-    free(t_arg);
+static void *__ThreadExtractPages(void *arg)
+{
+    __ExtractLayer(arg, "1Layer");
+    free(arg);
     return NULL;
 }
 
-char *GetCurrentRepo()
+static void *__ThreadExtractURL(void *arg)
 {
-    // Sign in first if needed : the question must not be drawn over the
-    // spinner
+    __ExtractLayer(arg, "2Layer");
+    free(arg);
+    return NULL;
+}
+
+static char *__ExtractRepo(char *url);
+
+char *GetCurrentRepo(void)
+{
     char auth_path[512];
     snprintf(auth_path, sizeof(auth_path), "%s/auth.json",
              GetSubjectFolderPath());
@@ -167,24 +242,21 @@ char *GetCurrentRepo()
     __SpinnerStart("Looking for your current repositories on the forge");
 
     int ind_urls = 0;
-    char *projects_url[256];
+    char *projects_url[PAGES_MAX];
 
     projects_url[ind_urls++] = strdup("");
     if (projects_url[0] == NULL)
         err(EXIT_FAILURE, "strdup");
 
-    pthread_t threads[256];
+    pthread_t threads[PAGES_MAX];
     pthread_mutex_t lock;
     pthread_mutex_init(&lock, NULL);
 
     int ind_pages = 0;
-    char **pages_url = calloc(256, sizeof(char *));
+    char **pages_url = calloc(PAGES_MAX, sizeof(char *));
     if (pages_url == NULL)
         err(EXIT_FAILURE, "calloc");
 
-    // No project on the home page means the saved session is not a signed-in
-    // one (expired, window closed before signing in...) : ask the user to sign
-    // in again, then retry (up to 2 re-authentications).
     for (int attempt = 0;; attempt++)
     {
         for (int i = 0; i < ind_urls; i++)
@@ -196,10 +268,11 @@ char *GetCurrentRepo()
             arg->url = projects_url[i];
             arg->repos_url = &pages_url;
             arg->ind_repos = &ind_pages;
+            arg->capacity = PAGES_MAX;
             arg->lock = &lock;
             arg->id = i;
 
-            if (pthread_create(&(threads[i]), NULL, ThreadExtractPages, arg)
+            if (pthread_create(&(threads[i]), NULL, __ThreadExtractPages, arg)
                 != 0)
             {
                 free(arg);
@@ -220,7 +293,6 @@ char *GetCurrentRepo()
         if (ind_pages > 0)
             break;
 
-        // The user has to answer : no spinner while signing in again
         __SpinnerStop();
         if (attempt >= 2 || Reauth() != EXIT_SUCCESS)
             errx(EXIT_FAILURE,
@@ -230,7 +302,7 @@ char *GetCurrentRepo()
     }
 
     int ind_repos = 0;
-    char **repos_url = calloc(512, sizeof(char *));
+    char **repos_url = calloc(REPOS_MAX, sizeof(char *));
     if (repos_url == NULL)
         err(EXIT_FAILURE, "calloc");
 
@@ -243,10 +315,11 @@ char *GetCurrentRepo()
         arg->url = pages_url[i];
         arg->repos_url = &repos_url;
         arg->ind_repos = &ind_repos;
+        arg->capacity = REPOS_MAX;
         arg->lock = &lock;
         arg->id = i;
 
-        if (pthread_create(&threads[i], NULL, ThreadExtractURL, arg) != 0)
+        if (pthread_create(&threads[i], NULL, __ThreadExtractURL, arg) != 0)
         {
             free(arg);
             errx(EXIT_FAILURE, "ERROR while creating the thread %d", i);
@@ -263,7 +336,6 @@ char *GetCurrentRepo()
         }
     }
 
-    // Every page is loaded : the question can be asked
     __SpinnerStop();
 
     for (int i = 0; i < ind_pages; i++)
@@ -327,103 +399,12 @@ char *GetCurrentRepo()
         free(repos_url[i]);
     free(repos_url);
 
-    char *repo_url = ExtractRepo(final_url);
+    char *repo_url = __ExtractRepo(final_url);
     free(final_url);
     return repo_url;
 }
 
-int PageDownload(char *url, char *file_name)
-{
-    int page_result = DowloadPage(url, file_name);
-
-    if (page_result)
-    {
-        page_result = DowloadPage(url, file_name);
-    }
-
-    if (page_result)
-        errx(EXIT_FAILURE,
-             "ERROR Impossible to get the home page (failed twice). [Retry or "
-             "Auth again]");
-
-    return EXIT_SUCCESS;
-}
-
-char **ExtractProjects(char *file_path, int *size)
-{
-    FILE *file = fopen(file_path, "r");
-
-    if (!file)
-    {
-        errx(EXIT_FAILURE, "ERROR Impossible to open the file %s", file_path);
-    }
-
-    char buffer[1024 + 1];
-
-    *size = 0;
-    char **projects_pages = calloc(512, sizeof(char *));
-    if (projects_pages == NULL)
-        err(EXIT_FAILURE, "calloc");
-
-    while (fgets(buffer, 1024, file))
-    {
-        if (strstr(buffer, "Finished"))
-            break;
-
-        char *c = strstr(buffer, "project");
-
-        while (c)
-        {
-            char before = (c == buffer) ? ' ' : *(c - 1);
-            char after = *(c + 7);
-
-            if ((before == ' ' || before == '"' || before == '\'')
-                && (after == ' ' || after == '"' || after == '\''))
-            {
-                char *href = strstr(buffer, "href");
-
-                if (href)
-                {
-                    href += 6;
-
-                    char *page = malloc(SIZE_OF_STRING);
-                    if (page == NULL)
-                    {
-                        fclose(file);
-                        for (int i = 0; i < *size; i++)
-                            free(projects_pages[i]);
-                        free(projects_pages);
-                        err(EXIT_FAILURE, "malloc");
-                    }
-                    int i = 0;
-
-                    while (*href != '\"' && *href != 0
-                           && i < SIZE_OF_STRING - 1)
-                    {
-                        page[i++] = *(href++);
-                    }
-                    page[i] = 0;
-
-                    projects_pages[(*size)++] = page;
-                }
-                break;
-            }
-
-            c = strstr(c + 1, "project");
-        }
-    }
-
-    fclose(file);
-
-    return projects_pages;
-}
-
-char *GetInfoPath();
-
-// ---------------------------------------------------------------------------
-// ExtractRepo helpers : none of them stops the program, they only return NULL
-// when they cannot do their job so that the next fallback can take over.
-// ---------------------------------------------------------------------------
+// ExtractRepo helpers : NULL on failure, never exit
 
 static char *__DuplicateRange(const char *start, size_t length)
 {
@@ -452,13 +433,12 @@ static char *__PromptLine(const char *message)
     return __DuplicateRange(buffer, strlen(buffer));
 }
 
-// Download a page without ever stopping the program (and without writing
-// anything : the caller reports the failure). 0 on success.
-static int __SoftPageDownload(char *url, char *file_name)
+// Silent page download, 0 on success
+static int __SoftPageDownload(const char *url, const char *file_name)
 {
-    int result = DowloadPage(url, file_name);
+    int result = DownloadPage(url, file_name);
     if (result)
-        result = DowloadPage(url, file_name);
+        result = DownloadPage(url, file_name);
 
     return result;
 }
@@ -497,14 +477,11 @@ static char *__FindGitUrlInPage(const char *file_path)
     return result;
 }
 
-// Find the EPITA login (firstname.name) without stopping : 1. in the urls
-// Jarvis already knows, 2. in the git email, 3. in the ssh banner of the forge
+// EPITA login from known urls, git email or ssh
 static char *__FindForgeLogin(void)
 {
     char *login = NULL;
 
-    // 1. Urls already registered in the info file
-    // ("login@git.forge.epita.fr:...")
     char *info_path = GetInfoPath();
     FILE *info_file = fopen(info_path, "r");
     free(info_path);
@@ -530,7 +507,6 @@ static char *__FindForgeLogin(void)
     if (login != NULL)
         return login;
 
-    // 2. git config user.email = firstname.name@epita.fr
     FILE *pipe = popen("git config --get user.email 2>/dev/null", "r");
     if (pipe != NULL)
     {
@@ -547,7 +523,6 @@ static char *__FindForgeLogin(void)
     if (login != NULL)
         return login;
 
-    // 3. Banner "Welcome @firstname.name from <ip>" printed by the forge
     pipe = popen("ssh -o StrictHostKeyChecking=no -o BatchMode=yes "
                  "-o ConnectTimeout=10 -T git@git.forge.epita.fr 2>&1",
                  "r");
@@ -566,8 +541,7 @@ static char *__FindForgeLogin(void)
     return login;
 }
 
-// "/epita-ing/net1-2627/root" + login ->
-// "login@git.forge.epita.fr:p/epita-ing/net1-2627/epita-ing-net1-2627-login.git"
+// Page path + login -> forge git url
 static char *__BuildGitUrl(const char *url, const char *login)
 {
     char copy[SIZE_OF_STRING];
@@ -594,17 +568,13 @@ static char *__BuildGitUrl(const char *url, const char *login)
     return git_url;
 }
 
-// Find the git url of the repository whose root page is <url>
-// (ex : /epita-ing/net1-2627/root). Never stops the program : tries the
-// repository page, then deduces the url from the EPITA login, then asks the
-// user. Returns NULL only if nothing worked (the caller must handle it).
-char *ExtractRepo(char *url)
+// Git url of repo page, else guess, else ask.
+// NULL if nothing worked
+static char *__ExtractRepo(char *url)
 {
     char *repo_url = NULL;
     char *dotjarvis_path = NULL;
 
-    // 1. The repository page is <root url>/<id>
-    //    (ex : /epita-ing/net1-2627/root/net1-2627)
     if (GetDotJarvisPath(&dotjarvis_path) == EXIT_SUCCESS)
     {
         char trimmed[SIZE_OF_STRING];
@@ -631,7 +601,6 @@ char *ExtractRepo(char *url)
                 snprintf(file_path, sizeof(file_path), "%s/RepoPage.html",
                          dotjarvis_path);
 
-                // Never read a page left by a previous run
                 remove(file_path);
 
                 __SpinnerStart("Looking for the git url of the repository");
@@ -648,8 +617,6 @@ char *ExtractRepo(char *url)
     }
     free(dotjarvis_path);
 
-    // 2. Deduce it :
-    // login@git.forge.epita.fr:p/<type>/<id>/<type>-<id>-<login>.git
     if (repo_url == NULL)
     {
         UiWarning("Git url not found on the repository page, deducing it "
@@ -669,7 +636,6 @@ char *ExtractRepo(char *url)
             UiInfo("Deduced git url : %s", repo_url);
     }
 
-    // 3. Last resort : ask the user
     if (repo_url == NULL)
         repo_url = __PromptLine("Please enter the git url of the repository "
                                 "(empty to cancel) :\n> ");

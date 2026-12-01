@@ -1,27 +1,28 @@
-#include "push.h"
-
-#include <fcntl.h>
+#include <ctype.h>
+#include <err.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "choice.h"
+#include "config.h"
 #include "counter.h"
+#include "current_handling.h"
+#include "format_handler.h"
+#include "info_file.h"
+#include "repo_push.h"
+#include "root_repo.h"
 #include "tidy_handler.h"
+#include "tree_structure.h"
+#include "ui.h"
 
-// The root push runs in a child process : its exit code is its status plus
-// this base, so that an exit code of err()/errx() (1) is never taken for a
-// status.
-#define ROOT_STATUS_BASE 100
+#define COMMAND_TAG "tag"
+#define COMMAND_NAME "name="
 
-int ReadRootPath(char **value);
-int PushRepoStatus(char *repo_path, char *commit_name, char *tag);
-int PushRepoRootStatus(char *commit_name, int staging_failed);
-
-static int __StatusToExit(int status)
-{
-    return status == JARVIS_PUSH_PUSHED || status == JARVIS_PUSH_NOTHING
-        ? EXIT_SUCCESS
-        : EXIT_FAILURE;
-}
+// Child exit code = status + base, differs from errx
 
 static const char *__StatusLabel(int status)
 {
@@ -33,54 +34,15 @@ static const char *__StatusLabel(int status)
         return "nothing to push (already up to date)";
     case JARVIS_PUSH_PARTIAL:
         return "pushed, but incomplete";
+    case JARVIS_PUSH_LOCAL:
+        return "committed locally (backups disabled)";
     default:
         return "NOT pushed";
     }
 }
 
-// Folder of the root repository (malloc'd), NULL if it cannot be found. The
-// saved root path may be the root repository or its parent folder.
-static char *__RootRepoPath(void)
-{
-    char *root = NULL;
-    if (ReadRootPath(&root) != EXIT_SUCCESS || root == NULL)
-        return NULL;
-
-    size_t size = strlen(root) + strlen(REPO_NAME) + sizeof("//.git");
-    char *git_dir = malloc(size);
-    if (git_dir == NULL)
-        err(EXIT_FAILURE, "malloc");
-
-    snprintf(git_dir, size, "%s/.git", root);
-    if (access(git_dir, F_OK) == 0)
-    {
-        free(git_dir);
-        return root;
-    }
-
-    snprintf(git_dir, size, "%s/%s/.git", root, REPO_NAME);
-    int nested = access(git_dir, F_OK) == 0;
-    free(git_dir);
-    if (!nested)
-    {
-        free(root);
-        return NULL;
-    }
-
-    char *path = malloc(size);
-    if (path == NULL)
-        err(EXIT_FAILURE, "malloc");
-    snprintf(path, size, "%s/%s", root, REPO_NAME);
-    free(root);
-    return path;
-}
-
-// Repair of the root repository after a failed push, silently. The root only
-// holds submodules : the version of this computer is the right one, so on a
-// conflict it wins (the remote is merged with "-s ours", the history stays
-// linear for the remote and nothing is rewritten ; the last resort is a
-// force-with-lease). No secondary branch is ever created : a detached HEAD
-// gets back its branch name. The script must not contain any single quote.
+// Silent root repair, local version wins.
+// No single quote allowed in script
 #define ROOT_HEAL_SCRIPT                                                       \
     "find .git -maxdepth 1 -name \"*.lock\" -mmin +1 -delete 2>/dev/null; "    \
     "git rebase --abort >/dev/null 2>&1; "                                     \
@@ -107,9 +69,12 @@ static char *__RootRepoPath(void)
 // 0 if the repair ran without error (the push is worth trying again)
 static int __HealRoot(void)
 {
-    char *root = __RootRepoPath();
-    if (root == NULL)
+    char *root = RootFind();
+    if (root == NULL || !RootHasBackup(root))
+    {
+        free(root);
         return -1;
+    }
 
     size_t size = strlen(root) + strlen(ROOT_HEAL_SCRIPT) + 32;
     char *command = malloc(size);
@@ -124,8 +89,7 @@ static int __HealRoot(void)
     return result == 0 ? 0 : -1;
 }
 
-// Output of the first push attempt, kept aside to show it only if the repair
-// cannot be done
+// First push output, shown only if repair fails
 struct capture
 {
     int saved_out;
@@ -201,10 +165,7 @@ static void __CaptureStop(struct capture *capture, int replay)
     free(capture->path);
 }
 
-// Stage, commit and push the root repository. A staging problem is reported
-// but does not prevent pushing what could be staged. If the push fails, the
-// root repository repairs itself silently (see __HealRoot) and the push is
-// tried once more ; the user only sees a problem if the repair is impossible.
+// Push root, repair and retry once on failure
 static int __PushRootOnly(char *commit_name)
 {
     struct capture capture;
@@ -212,7 +173,7 @@ static int __PushRootOnly(char *commit_name)
 
     int staging_failed = AddRepoRoot() != EXIT_SUCCESS;
     int status = PushRepoRootStatus(commit_name, staging_failed);
-    if (__StatusToExit(status) == EXIT_SUCCESS)
+    if (PushStatusToExit(status) == EXIT_SUCCESS)
     {
         if (captured)
             __CaptureStop(&capture, 1);
@@ -230,148 +191,6 @@ static int __PushRootOnly(char *commit_name)
     return PushRepoRootStatus(commit_name, staging_failed);
 }
 
-// Root push running next to the push of the repository
-struct root_push
-{
-    pid_t pid;
-    char *log_path; // everything the root push printed
-};
-
-// Has this repository at least one commit ? (an empty one cannot be pushed
-// at the same time as the root : the root hides its .git while staging)
-static int __HasInitialCommit(const char *path)
-{
-    size_t size = strlen(path) + 128;
-    char *command = malloc(size);
-    if (command == NULL)
-        err(EXIT_FAILURE, "malloc");
-    snprintf(command, size,
-             "git -C \"%s\" rev-parse --quiet --verify HEAD >/dev/null 2>&1",
-             path);
-
-    int has_commit = system(command) == 0;
-    free(command);
-    return has_commit;
-}
-
-// Start the push of the root repository in a child process, silently : its
-// output (jarvis and git) goes to a temporary file, shown only on error.
-// 0 if started, -1 otherwise (the caller then pushes the root normally).
-static int __StartRootPush(char *commit_name, struct root_push *job)
-{
-    const char *dir = getenv("TMPDIR");
-    if (dir == NULL || dir[0] == '\0')
-        dir = "/tmp";
-
-    size_t size = strlen(dir) + sizeof("/jarvis-push-XXXXXX");
-    job->log_path = malloc(size);
-    if (job->log_path == NULL)
-        err(EXIT_FAILURE, "malloc");
-    snprintf(job->log_path, size, "%s/jarvis-push-XXXXXX", dir);
-
-    int log_fd = mkstemp(job->log_path);
-    if (log_fd < 0)
-    {
-        free(job->log_path);
-        return -1;
-    }
-
-    // Nothing waiting in the buffers must be written twice
-    fflush(NULL);
-
-    job->pid = fork();
-    if (job->pid < 0)
-    {
-        close(log_fd);
-        remove(job->log_path);
-        free(job->log_path);
-        return -1;
-    }
-
-    if (job->pid == 0)
-    {
-        // Not the same input as the push of the repository running next to it
-        int null_fd = open("/dev/null", O_RDONLY);
-        if (null_fd >= 0)
-        {
-            dup2(null_fd, STDIN_FILENO);
-            close(null_fd);
-        }
-        dup2(log_fd, STDOUT_FILENO);
-        dup2(log_fd, STDERR_FILENO);
-        close(log_fd);
-
-        int status = __PushRootOnly(commit_name);
-        fflush(NULL);
-        _exit(ROOT_STATUS_BASE + status);
-    }
-
-    close(log_fd);
-    return 0;
-}
-
-// Wait for the root push. Its output is shown only if it did not succeed.
-static int __FinishRootPush(struct root_push *job)
-{
-    int wait_status = 0;
-    int status = -1; // not pushed
-    if (waitpid(job->pid, &wait_status, 0) >= 0 && WIFEXITED(wait_status)
-        && WEXITSTATUS(wait_status) >= ROOT_STATUS_BASE)
-        status = WEXITSTATUS(wait_status) - ROOT_STATUS_BASE;
-
-    if (__StatusToExit(status) != EXIT_SUCCESS)
-    {
-        FILE *log = fopen(job->log_path, "r");
-        if (log != NULL)
-        {
-            // Read the whole log (any size) so that it goes inside the warning
-            size_t capacity = 1024;
-            size_t length = 0;
-            char *output = malloc(capacity);
-            if (output == NULL)
-                err(EXIT_FAILURE, "malloc");
-
-            size_t count;
-            while (
-                (count = fread(output + length, 1, capacity - length - 1, log))
-                > 0)
-            {
-                length += count;
-                if (capacity - length - 1 == 0)
-                {
-                    capacity *= 2;
-                    char *bigger = realloc(output, capacity);
-                    if (bigger == NULL)
-                        err(EXIT_FAILURE, "realloc");
-                    output = bigger;
-                }
-            }
-            output[length] = '\0';
-            fclose(log);
-
-            // Remove the trailing newlines
-            while (
-                length > 0
-                && (output[length - 1] == '\n' || output[length - 1] == '\r'))
-                output[--length] = '\0';
-
-            if (length == 0)
-                UiWarning("The root repository was not pushed correctly "
-                          "(no output, status : %d).",
-                          status);
-            else
-                UiWarning("The root repository was not pushed correctly, "
-                          "output :\n%s",
-                          output);
-            free(output);
-        }
-    }
-
-    remove(job->log_path);
-    free(job->log_path);
-    return status;
-}
-
 // Same folder ?
 static int __SameFolder(const char *a, const char *b)
 {
@@ -383,41 +202,31 @@ static int __SameFolder(const char *a, const char *b)
     return same;
 }
 
-// Is this folder the root repository itself ? The saved root path may be the
-// root repository or its parent folder (<saved path>/EPITA-TPs).
+// Is this folder the root repository, or a plain folder inside it ?
 static int __IsRootPath(const char *path)
 {
-    char *root = NULL;
-    if (ReadRootPath(&root) != EXIT_SUCCESS || root == NULL)
+    char *root = RootFind();
+    if (root == NULL)
         return 0;
 
-    int same = __SameFolder(path, root);
-    if (!same)
+    char *command = NULL;
+    if (asprintf(&command,
+                 "git -C \"%s\" rev-parse --show-toplevel 2>/dev/null", path)
+        < 0)
+        err(EXIT_FAILURE, "asprintf");
+
+    char top[4096] = "";
+    FILE *pipe = popen(command, "r");
+    if (pipe != NULL)
     {
-        size_t size = strlen(root) + strlen(REPO_NAME) + 2;
-        char *nested = malloc(size);
-        if (nested == NULL)
-            err(EXIT_FAILURE, "malloc");
-        snprintf(nested, size, "%s/%s", root, REPO_NAME);
-
-        char *git_dir = malloc(size + sizeof("/.git"));
-        if (git_dir == NULL)
-            err(EXIT_FAILURE, "malloc");
-        snprintf(git_dir, size + sizeof("/.git"), "%s/.git", nested);
-
-        // The repository is inside the saved path only if it has a .git
-        char *root_git = malloc(strlen(root) + sizeof("/.git") + 1);
-        if (root_git == NULL)
-            err(EXIT_FAILURE, "malloc");
-        sprintf(root_git, "%s/.git", root);
-        if (access(root_git, F_OK) != 0 && access(git_dir, F_OK) == 0)
-            same = __SameFolder(path, nested);
-
-        free(root_git);
-        free(git_dir);
-        free(nested);
+        if (fgets(top, sizeof(top), pipe) != NULL)
+            top[strcspn(top, "\r\n")] = '\0';
+        pclose(pipe);
     }
+    free(command);
 
+    int same = __SameFolder(path, root)
+        || (top[0] != '\0' && __SameFolder(top, root));
     free(root);
     return same;
 }
@@ -431,9 +240,7 @@ static void __WarnTagIgnored(const char *tag)
                   tag);
 }
 
-// Value of an option : "-n value" / "--name value" (the value is the next
-// argument) or "--name=value". Returns NULL if argv[k] is not this option.
-// *k is moved onto the value when it is the next argument.
+// Value of "-n v", "--name v" or "--name=v", else NULL
 static char *__OptionValue(int argc, char *argv[], int *k, char short_name,
                            const char *long_name)
 {
@@ -482,8 +289,7 @@ static void __SetPath(char **path, char *value, char *current_folder)
         *path = value;
 }
 
-// jarvis tidy found problems before a push : 1 to push anyway, 0 to cancel
-// (the safe choice comes first, and is also used when the input is closed)
+// 1 to push despite tidy problems, default cancel
 static int __PushDespiteTidy(void)
 {
     UiQuestion("jarvis tidy found problems (listed above). What do you want to "
@@ -493,30 +299,17 @@ static int __PushDespiteTidy(void)
     return ChoiceMCQ(options, 2) == 1;
 }
 
-// Value given after the tag keyword, written "<keyword>", "<keyword>-",
-// "<keyword>-*" or "<keyword>-<value>" (the keyword is COMMAND_TAG without its
-// trailing '-', the case does not matter). NULL if "arg" is not the keyword.
-// The first three forms give an empty value (a tag with only an automatic id).
+// Value of "tag", "tag=v" or "tag-v", else NULL
 static char *__KeywordValue(char *arg, const char *keyword)
 {
     size_t length = strlen(keyword);
-    while (length > 0 && keyword[length - 1] == '-')
-        length--;
-    if (length == 0)
+    if (strncasecmp(arg, keyword, length) != 0)
         return NULL;
-
-    for (size_t i = 0; i < length; i++)
-        if (tolower((unsigned char)arg[i])
-            != tolower((unsigned char)keyword[i]))
-            return NULL;
 
     char *rest = arg + length;
     if (*rest == '\0')
-    {
-        // A folder named like the keyword is a path, not a tag
-        return access(arg, F_OK) == 0 ? NULL : rest;
-    }
-    if (*rest != '-')
+        return rest;
+    if (*rest != '-' && *rest != '=')
         return NULL; // another word starting with the keyword
 
     rest++;
@@ -525,9 +318,70 @@ static char *__KeywordValue(char *arg, const char *keyword)
     return rest;
 }
 
+// 1 if arg is clearly a path, not a tag name
+static int __LooksLikePath(const char *arg)
+{
+    size_t length = strlen(arg);
+    if (arg[0] == '/' || arg[0] == '.' || arg[0] == '~'
+        || (length > 0 && arg[length - 1] == '/'))
+        return 1;
+    return strchr(arg, '/') != NULL && access(arg, F_OK) == 0;
+}
+
+// Reject second tag
+static void __SetTag(char **tag, char *value)
+{
+    if (*tag != NULL)
+        errx(EXIT_FAILURE,
+             "ERROR Only one tag can be given (\"%s\" and \"%s\"), use -n for "
+             "the commit name",
+             *tag, value);
+    *tag = value;
+}
+
+// Stop before any commit if git refuses the tag name
+static void __CheckTagName(const char *tag)
+{
+    int length = (int)strlen(tag);
+    while (length > 0 && tag[length - 1] == '*')
+        length--;
+
+    char *ref = NULL;
+    if (asprintf(&ref, "refs/tags/%.*s0", length, tag) < 0)
+        err(EXIT_FAILURE, "asprintf");
+
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+        execlp("git", "git", "check-ref-format", ref, (char *)NULL);
+        _exit(127);
+    }
+
+    int status = 0;
+    if (pid < 0 || waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)
+        || WEXITSTATUS(status) != 0)
+        errx(EXIT_FAILURE, "ERROR \"%s\" is not a valid tag name", tag);
+    free(ref);
+}
+
+// Last folder of a path, trailing '/' ignored
+static void __RepoName(const char *path, char *name, size_t size)
+{
+    size_t end = strlen(path);
+    while (end > 0 && (path[end - 1] == '/' || path[end - 1] == '\n'))
+        end--;
+    size_t start = end;
+    while (start > 0 && path[start - 1] != '/')
+        start--;
+    snprintf(name, size, "%.*s", (int)(end - start), path + start);
+}
+
+static void __GetNameCommit(char **name_commit, char *path);
+
+static void __GetTagID(char **tag, char *path);
+
 int main(int argc, char *argv[])
 {
-    // Ask once if the user accepts to be counted (GitHub star)
     CounterAsk();
 
     char *path = NULL;
@@ -543,10 +397,8 @@ int main(int argc, char *argv[])
     {
         char *option_value;
 
-        // Options : -n/--name <name>, -t/--tag <name>, -p/--path <path>
         if ((option_value = __OptionValue(argc, argv, &k, 'n', "name")) != NULL)
         {
-            // --name is the same as --name
             if (option_value[0] == '\0')
                 errx(EXIT_FAILURE, "ERROR The commit name is empty");
             name_commit = option_value;
@@ -556,7 +408,7 @@ int main(int argc, char *argv[])
         {
             if (option_value[0] == '\0')
                 errx(EXIT_FAILURE, "ERROR The tag name is empty");
-            tag = option_value;
+            __SetTag(&tag, option_value);
         }
         else if ((option_value = __OptionValue(argc, argv, &k, 'p', "path"))
                  != NULL)
@@ -565,12 +417,10 @@ int main(int argc, char *argv[])
                 errx(EXIT_FAILURE, "ERROR The path is empty");
             __SetPath(&path, option_value, &current_folder);
         }
-        // Case root
         else if (strcasecmp(argv[k], "root") == 0)
         {
             path = argv[k];
         }
-        // Case current
         else if (IsCurrentKeyword(argv[k]))
         {
             if (ReadInfo("current", &path))
@@ -588,41 +438,46 @@ int main(int argc, char *argv[])
         }
         else
         {
-            // Case tag : "tag", "tag-" and "tag-<name>" (or "tag-*")
             char *tag_value = __KeywordValue(argv[k], COMMAND_TAG);
 
+            size_t i = 0;
+            while (COMMAND_NAME[i] != 0
+                   && tolower(argv[k][i]) == COMMAND_NAME[i])
+                i++;
+
             if (tag_value != NULL)
-                tag = tag_value;
-
+                __SetTag(&tag, tag_value);
+            else if (COMMAND_NAME[i] == 0)
+                name_commit = &(argv[k][i]);
+            else if (argv[k][0] == '\0')
+                errx(EXIT_FAILURE, "ERROR The tag name is empty");
+            else if (__LooksLikePath(argv[k]))
+                errx(EXIT_FAILURE,
+                     "ERROR \"%s\" looks like a path, use -p to give a path",
+                     argv[k]);
             else
-            {
-                // Case name
-                size_t i = 0;
-                while (COMMAND_NAME[i] != 0
-                       && tolower(argv[k][i]) == COMMAND_NAME[i])
-                    i++;
-
-                if (COMMAND_NAME[i] == 0)
-                    name_commit = &(argv[k][i]);
-
-                // Case path
-                else
-                    path = argv[k];
-            }
+                __SetTag(&tag, argv[k]);
         }
 
         k++;
     }
 
-    // Push only root if path == root
+    if (tag != NULL)
+        __CheckTagName(tag);
+
+    char *root = RootEnsure();
+    int has_root = root != NULL;
+    free(root);
+
     if (path != NULL && strcasecmp(path, "root") == 0)
     {
+        if (!has_root)
+            return EXIT_FAILURE;
         __WarnTagIgnored(tag);
-        return __StatusToExit(
+        return PushStatusToExit(
             __PushRootOnly(name_commit != NULL ? name_commit : "Manual push"));
     }
 
-    // Get the path
     char path_allocated = 0;
     if (path == NULL)
     {
@@ -634,64 +489,49 @@ int main(int argc, char *argv[])
     else if (current_folder)
         path_allocated = 1;
 
-    // Get the repo name
-    char repo_name[SIZE_OF_STRING];
-    int i = 0;
-    char *c = path;
-    char *anc = NULL;
-    while (*c != 0)
-    {
-        if (*c != '/')
-            repo_name[i++] = *c;
-        else
-            i = 0;
-        anc = c;
-        c++;
-    }
-    repo_name[i] = 0;
-
-    // Remove the last \n
-    if (anc != NULL && *anc == '\n')
-    {
-        *anc = 0;
-        repo_name[i - 1] = 0;
-    }
-
-    //  Get the path if folder moved
     if (current_folder && access(path, F_OK) != 0)
     {
+        char moved_name[SIZE_OF_STRING];
+        __RepoName(path, moved_name, sizeof(moved_name));
         if (path_allocated)
             free(path);
 
-        char *parent_path = FindFileBFS(repo_name);
+        char *parent_path = FindFileBFS(moved_name);
         if (parent_path == NULL)
             errx(EXIT_FAILURE,
                  "ERROR Impossible to find the current repository %s locally",
-                 repo_name);
+                 moved_name);
 
-        // FindFileBFS returns the parent folder of what was found
-        size_t found_size = strlen(parent_path) + strlen(repo_name) + 2;
+        size_t found_size = strlen(parent_path) + strlen(moved_name) + 2;
         path = malloc(found_size);
         if (path == NULL)
             err(EXIT_FAILURE, "malloc");
-        snprintf(path, found_size, "%s/%s", parent_path, repo_name);
+        snprintf(path, found_size, "%s/%s", parent_path, moved_name);
         free(parent_path);
         path_allocated = 1;
     }
 
-    // Run from the root repository itself : it is pushed on its own (trying to
-    // "git add" it as a normal repository fails on the nested repositories)
-    if (__IsRootPath(path))
+    char *resolved = realpath(path, NULL);
+    if (resolved == NULL || !IsDirectory(resolved))
+        errx(EXIT_FAILURE, "ERROR %s is not an existing folder", path);
+    if (path_allocated)
+        free(path);
+    path = resolved;
+    path_allocated = 1;
+
+    char repo_name[SIZE_OF_STRING];
+    __RepoName(path, repo_name, sizeof(repo_name));
+
+    if (has_root && __IsRootPath(path))
     {
         __WarnTagIgnored(tag);
         int status =
             __PushRootOnly(name_commit != NULL ? name_commit : "Manual push");
         if (path_allocated)
             free(path);
-        return __StatusToExit(status);
+        return PushStatusToExit(status);
     }
 
-    // Get the tag and the name_commit
     char name_commit_allocated = 0;
     if (tag != NULL)
     {
@@ -705,26 +545,23 @@ int main(int argc, char *argv[])
         __GetNameCommit(&name_commit, path);
     }
 
-    // Get the name comit for the root
     char name_commit_root[SIZE_OF_STRING + strlen(name_commit)];
     snprintf(name_commit_root, sizeof(name_commit_root), "%s | %s", name_commit,
              repo_name);
 
-    // 0. Automatic "jarvis format" (off by default, see 'jarvis custom'). A
-    // problem is reported by FormatTree but never prevents the push.
     if (IsAutoFormatEnabled())
     {
         UiInfo("Automatic format before the push...");
         FormatTree(path);
     }
 
-    // 0bis. Automatic "jarvis tidy" (off by default, see 'jarvis custom'),
-    // after the format since formatting can change the size of the functions.
-    // When problems are found, the user chooses to push anyway or to cancel.
-    if (IsAutoTidyEnabled())
+    if (GetTidyMode() != TIDY_MODE_OFF)
     {
         UiInfo("Automatic tidy before the push...");
-        if (TidyTree(path) > 0 && !__PushDespiteTidy())
+        TidySetLimits(GetTidyMaxLines(), GetTidyMaxArgs());
+        int problems = GetTidyMode() == TIDY_MODE_FIX ? TidyTreeFix(path)
+                                                      : TidyTree(path);
+        if (problems > 0 && !__PushDespiteTidy())
         {
             UiWarning("Push cancelled because of the tidy problems.");
 
@@ -738,25 +575,12 @@ int main(int argc, char *argv[])
         }
     }
 
-    // 1. The repository itself and the root repository, at the same time. The
-    // root push is silent (shown only on error). The root is pushed even if
-    // the repository push fails. An empty repository is pushed first and
-    // alone : the root hides its .git while staging, which would break it.
     int repo_status;
     int root_status;
-    struct root_push root_job;
 
-    if (__HasInitialCommit(path)
-        && __StartRootPush(name_commit_root, &root_job) == 0)
-    {
-        repo_status = PushRepoStatus(path, name_commit, tag);
-        root_status = __FinishRootPush(&root_job);
-    }
-    else
-    {
-        repo_status = PushRepoStatus(path, name_commit, tag);
-        root_status = __PushRootOnly(name_commit_root);
-    }
+    repo_status = PushRepoStatus(path, name_commit, tag);
+    root_status = has_root ? __PushRootOnly(name_commit_root)
+                           : JARVIS_PUSH_FAILED;
 
     if (path_allocated)
         free(path);
@@ -765,7 +589,11 @@ int main(int argc, char *argv[])
     if (name_commit_allocated)
         free(name_commit);
 
-    int result = __StatusToExit(repo_status) | __StatusToExit(root_status);
+    if (root_status == JARVIS_PUSH_LOCAL)
+        UiInfo("Backups are disabled : the root repository was only committed "
+               "on this computer.");
+
+    int result = PushStatusToExit(repo_status) | PushStatusToExit(root_status);
     if (result != EXIT_SUCCESS)
         UiWarning("Push finished with problems :\nRepository : %s\nRoot "
                   "repository : %s",
@@ -774,19 +602,19 @@ int main(int argc, char *argv[])
     return result;
 }
 
-void __GetNameCommit(char **name_commit, char *path)
+static void __GetId(char **entry, char *path);
+
+static void __GetNameCommit(char **name_commit, char *path)
 {
     *name_commit = "regular-push-";
 
     __GetId(name_commit, path);
 }
 
-void __GetTagID(char **tag, char *path)
+static void __GetTagID(char **tag, char *path)
 {
     size_t tag_length = strlen(*tag);
 
-    // "clamp", "clamp-" and "clamp-*" are the same : the wildcard (any id) is
-    // dropped, and the separator before the id is added when missing
     while (tag_length > 0 && (*tag)[tag_length - 1] == '*')
         tag_length--;
 
@@ -807,15 +635,12 @@ void __GetTagID(char **tag, char *path)
 }
 
 // Generate the name of the commit
-void __GetId(char **entry, char *path)
+static void __GetId(char **entry, char *path)
 {
-    // Get the stubborn
     char *stubborn = *entry;
 
-    // Get the id
     char id_added = 0;
 
-    // Check if there is an initial commit (in the repository being pushed)
     char command_head[SIZE_OF_STRING + strlen(path)];
     snprintf(command_head, sizeof(command_head),
              "git -C \"%s\" rev-parse --quiet --verify HEAD >/dev/null 2>&1",
@@ -834,7 +659,6 @@ void __GetId(char **entry, char *path)
 
         while (fgets(line, sizeof(line), fp) != NULL)
         {
-            // Check the stubborn
             int i = 0;
             while (line[i] != 0 && (*entry)[i] != 0
                    && tolower((*entry)[i]) == tolower(line[i]))
@@ -842,7 +666,6 @@ void __GetId(char **entry, char *path)
 
             if ((*entry)[i] == 0 && line[i] != 0)
             {
-                // Add the id
                 int n = (int)strtol(&(line[i]), NULL, 10) + 1;
 
                 char *new_entry = malloc(SIZE_OF_STRING + strlen(stubborn));

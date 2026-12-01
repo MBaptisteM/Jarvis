@@ -1,43 +1,49 @@
 CC ?= cc
-INC_DIRS := $(shell find lib -type d) 
-CFLAGS = -Wall -Wextra -O2 $(addprefix -I,$(INC_DIRS))  # -g -fsanitize=address
-LDLIBS = -lm
+INC_DIRS := $(shell find lib -type d)
+# -g -fsanitize=address for debugging
+CFLAGS = -Wall -Wextra -O2 -D_GNU_SOURCE $(addprefix -I,$(INC_DIRS))
+LDLIBS = -lm -pthread
 
-SRC_PATH = src
-BIN_PATH = bin
-CMD_SRC_PATH = commands_src
-CMD_PATH = commands
-LIB_PATH = lib
+MAIN_SRC = src/main.c
+MAIN_BIN = bin/jarvis
 
-MAIN_SRC = $(SRC_PATH)/main.c
-MAIN_BIN = $(BIN_PATH)/jarvis
-
-LIB_SRCS = $(shell find $(LIB_PATH) -type f -name '*.c')
+LIB_SRCS = $(shell find lib -type f -name '*.c')
 LIB_OBJS = $(LIB_SRCS:.c=.o)
+LIB_HEADERS = $(shell find lib -type f -name '*.h')
 
-CMD_SRCS = $(wildcard $(CMD_SRC_PATH)/*.c)
-CMD_BINS = $(patsubst $(CMD_SRC_PATH)/%.c,$(CMD_PATH)/%,$(CMD_SRCS))
+CMD_SRCS = $(wildcard commands_src/*.c)
+CMD_BINS = $(patsubst commands_src/%.c,commands/%,$(CMD_SRCS))
+# Commands written in shell, copied next to the compiled ones
+CMD_SCRIPTS = commands/uninstall
 
 
-all: $(MAIN_BIN) $(CMD_BINS)
+all: $(MAIN_BIN) $(CMD_BINS) $(CMD_SCRIPTS)
 
 
 $(MAIN_BIN): $(MAIN_SRC) $(LIB_OBJS)
-	mkdir -p $(BIN_PATH)
+	mkdir -p bin
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
-%.o: %.c
+%.o: %.c $(LIB_HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 
-$(CMD_PATH)/%: $(CMD_SRC_PATH)/%.c $(LIB_OBJS)
-	mkdir -p $(CMD_PATH)
+commands/%: commands_src/%.c $(LIB_OBJS)
+	mkdir -p commands
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+
+$(CMD_SCRIPTS): commands/%: scripts/%
+	mkdir -p commands
+	cp $< $@
+	chmod +x $@
 
 
 clean:
-	rm -f $(MAIN_BIN)
-	rm -f $(CMD_BINS)
-	find $(LIB_PATH) -name '*.o' -delete
+	rm -f $(MAIN_BIN) $(CMD_BINS) $(CMD_SCRIPTS)
+	find lib -name '*.o' -delete
 
-.PHONY: all clean
+# Testsuite, ex : make test T="push clone:menu" (see test/README.md)
+test:
+	bash test/run.sh $(T)
+
+.PHONY: all clean test
