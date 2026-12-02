@@ -838,8 +838,9 @@ destructive on purpose).
 
 ---
 
-# License
+## License
 
-Copyright (c) 2026 Baptiste Mahé. All rights reserved.
+Jarvis is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+You may use, modify and share it for noncommercial purposes.
 
-No copying, redistribution, resale, or commercial use permitted. Personal use only.
+Copyright (c) 2026 Baptiste Mahé.
