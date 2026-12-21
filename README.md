@@ -12,9 +12,28 @@
   Open source tool that automate repository cloning, organization, synchronization and archival.
 </p>
 
+<p align="center">
+  <strong>Version 1.1</strong>
+</p>
+
+<p align="center">
+  <a href="https://mbaptistem.github.io/Jarvis"><strong>Read the full documentation</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://mbaptistem.github.io/Jarvis#installation">Installation</a>
+  &nbsp;·&nbsp;
+  <a href="https://mbaptistem.github.io/Jarvis#commands">Commands</a>
+</p>
+
+> The [documentation website](https://mbaptistem.github.io/Jarvis) is built from
+> this README: same content, with search, videos and commands grouped by theme.
+> On this page, long parts are folded: click on a title to open it.
+
 ---
 
 # Table of Contents
+
+<details>
+<summary>Table of contents</summary>
 
 * [Overview](#overview)
 * [Installation](#installation)
@@ -47,9 +66,13 @@
   * [Shortcuts](#shortcuts)
 * [License](#license)
 
+</details>
+
 ---
 
 # Overview
+
+Current version: **1.1**
 
 Jarvis is an open source command-line assistant written in C that automates the management of EPITA TPs repositories.
 
@@ -63,6 +86,8 @@ It is an open source tool that helps EPITA students to :
 * Maintain backups.
 * Reconstruct assignment structures.
 
+Videos and a quick tour are on the [documentation website](https://mbaptistem.github.io/Jarvis).
+
 ---
 
 # Installation
@@ -75,7 +100,8 @@ Install Jarvis directly from your terminal using the automated setup script.
 curl -fsSL https://raw.githubusercontent.com/MBaptisteM/Jarvis/main/setup.sh | bash
 ```
 
-### What happens
+<details>
+<summary>What happens</summary>
 
 1. A temporary workspace is created on your system.
 2. The latest version of Jarvis is downloaded.
@@ -89,9 +115,16 @@ curl -fsSL https://raw.githubusercontent.com/MBaptisteM/Jarvis/main/setup.sh | b
 Without a terminal or a graphical session, run `jarvis auth` later. An update
 never asks to sign in again.
 
+</details>
+
 ### Supported systems
 
-Linux only. The OS is detected from `/etc/os-release` and the missing
+Linux only.
+
+<details>
+<summary>Supported systems</summary>
+
+The OS is detected from `/etc/os-release` and the missing
 dependencies are installed with its package manager; if it fails, Nix and the
 other package managers found are tried, and the one which works is remembered.
 
@@ -107,12 +140,20 @@ other package managers found are tried, and the one which works is remembered.
 `make`, `gcc` and `git` must be installed to build Jarvis (`./install` tries to
 install them).
 
+</details>
+
 ---
 
 
 # Features
 
+Click on a feature to see what it does. Each one is detailed on the
+[website](https://mbaptistem.github.io/Jarvis#features).
+
 ## Authentication
+
+<details>
+<summary>Details</summary>
 
 Jarvis can authenticate directly with your EPITA Forge account.
 
@@ -125,9 +166,12 @@ Features:
 * Automatically locates or creates your root repository.
 * Runs by itself on the first installation.
 
-
+</details>
 
 ## Enhanced Clone
+
+<details>
+<summary>Details</summary>
 
 Unlike a traditional `git clone`, Jarvis performs a complete repository analysis.
 
@@ -143,9 +187,12 @@ When cloning an EPITA repository, Jarvis can:
 * Organize the repository automatically.
 * Synchronize changes when enabled.
 
-
+</details>
 
 ## Automatic Tree Structure Organization
+
+<details>
+<summary>Details</summary>
 
 Jarvis maintains a structured workspace.
 
@@ -175,9 +222,12 @@ EPITA-TPs/
 With the Year layer enabled, the same repositories go one level deeper
 (`EPITA-TPs/Y2/S3/B5/...`).
 
-
+</details>
 
 ## GitHub Integration
+
+<details>
+<summary>Details</summary>
 
 Jarvis can back up your root repository (`EPITA-TPs`) on GitHub. The question
 is asked **once, when the root repository is created**.
@@ -191,9 +241,12 @@ is asked **once, when the root repository is created**.
 
 A repository counts as backed up when it has an `origin` remote.
 
-
+</details>
 
 ## Sync & Locate
+
+<details>
+<summary>Details</summary>
 
 Keep every repository up to date and find any of them instantly.
 
@@ -203,9 +256,12 @@ Keep every repository up to date and find any of them instantly.
 * Locate a repository by its title, its git remote, or by keyword.
 * Jump straight into a repository with `jarvis go`.
 
-
+</details>
 
 ## Customizable Organization
+
+<details>
+<summary>Details</summary>
 
 Choose how your workspace is laid out with `jarvis custom`.
 
@@ -219,9 +275,12 @@ Choose how your workspace is laid out with `jarvis custom`.
 * Existing repositories are moved to their new location when you leave the menu.
 * The root repository can be pushed right away.
 
-
+</details>
 
 ## Code Formatting
+
+<details>
+<summary>Details</summary>
 
 Format your code with `clang-format` in one command, or automatically before every push.
 
@@ -230,9 +289,12 @@ Format your code with `clang-format` in one command, or automatically before eve
 * The formatted extensions can be edited (add / remove / restore the default list).
 * A formatting problem is reported but never blocks a push.
 
-
+</details>
 
 ## Code Style Check
+
+<details>
+<summary>Details</summary>
 
 Check the C coding style rules that `clang-format` can't enforce, in one command, or automatically before every push.
 
@@ -242,12 +304,18 @@ Check the C coding style rules that `clang-format` can't enforce, in one command
 * The maximum number of lines and of arguments per function can be changed (`--max-lines`, `--max-args`, or `jarvis custom`).
 * The automatic behavior before `jarvis push` (nothing, warn or fix) is set in `jarvis custom`. It is disabled by default.
 
+</details>
+
 ---
 
 # Commands
 
 Type `jarvis help` to list the commands, or `jarvis help <command>` for the
 usage and examples of one of them.
+
+The [website](https://mbaptistem.github.io/Jarvis#commands) groups the commands
+by theme and has a search bar. Here, the usage of each command is always
+visible, and the details are folded.
 
 ## Authentication Command
 
@@ -259,7 +327,8 @@ Authenticate with your EPITA account.
 jarvis auth
 ```
 
-### What happens
+<details>
+<summary>What happens</summary>
 
 1. A browser window opens: sign in on the EPITA Forge, then close it. A
    graphical session is required.
@@ -269,7 +338,7 @@ jarvis auth
    git repository), and Jarvis asks whether to enable backups (see
    [GitHub Integration](#github-integration)). This needs a terminal.
 
-
+</details>
 
 ## Clone Command
 
@@ -280,6 +349,9 @@ Clone and organize a repository.
 ```bash
 jarvis clone [all | current/c/cu/cur/curr | <remote-repository>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument, or `all`: finds your root repository, or creates it if it doesn't exist yet.
 * `current` (or `c`, `cu`, `cur`, `curr`): lists your Forge projects so you
@@ -307,7 +379,7 @@ jarvis clone firstname.lastname@git.forge.epita.fr:p/example/repository.git
 
 Without a terminal, the content of a repository which is not empty is kept.
 
-
+</details>
 
 ## Fill Command
 
@@ -318,6 +390,9 @@ Clone many repositories of the forge at once.
 ```bash
 jarvis fill [old | all | current/now | <project>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument, `old`, `anc`, `ancient` or `past`: every finished repository.
 * `all`: every repository, finished or not.
@@ -342,7 +417,7 @@ jarvis fill now
 jarvis fill epita-prepa-computer-science
 ```
 
-
+</details>
 
 ## Pull Command
 
@@ -353,6 +428,9 @@ Pull and update repositories, submodules included.
 ```bash
 jarvis pull [all | current/c/cu/cur/curr | <repository>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument, or `all`: pulls the root repository and every repository of the tree.
 * `current` (or `c`, `cu`, `cur`, `curr`): pulls the repository currently
@@ -374,7 +452,7 @@ jarvis pull current
 jarvis pull my_project
 ```
 
-
+</details>
 
 ## Push Command
 
@@ -385,6 +463,9 @@ Commit and push a repository together with the root repository.
 ```bash
 jarvis push [root | current/c/cu/cur/curr] [<tag>] [-n <name>] [-t <tag>] [-p <path>]
 ```
+
+<details>
+<summary>Options</summary>
 
 * No argument: pushes the repository of the current folder.
 * `current` (or `c`, `cu`, `cur`, `curr`): pushes the repository currently
@@ -405,6 +486,11 @@ Options:
 An unknown option stops the command with an error. The older
 `name=<name>` and `tag=<name>` arguments are still accepted (quote a name with
 spaces: `"name=Fix bug"`).
+
+</details>
+
+<details>
+<summary>How it works</summary>
 
 The whole repository is added (`git add -A` from its top folder), even when
 `jarvis push` is run from one of its subfolders.
@@ -430,6 +516,11 @@ before the push:
 * **fix**: the problems that can be fixed are fixed in the files, the others are
   reported like with warn.
 
+</details>
+
+<details>
+<summary>Reporting</summary>
+
 ### Reliable reporting
 
 * A problem (a failed `git add`, a rejected push, an unreachable remote...) is
@@ -448,6 +539,8 @@ before the push:
   pushed and what was not is printed.
 * The tag is created after the commit, so it points to the pushed commit.
 
+</details>
+
 ### Example
 
 ```bash
@@ -459,8 +552,6 @@ jarvis push -n "Fix bug" -t v1 -p ~/EPITA-TPs/S1/B2/my_repository
 jarvis push --name="Fix bug" --path current
 ```
 
-
-
 ## Format Command
 
 Format the code of the current folder with `clang-format`.
@@ -470,6 +561,9 @@ Format the code of the current folder with `clang-format`.
 ```bash
 jarvis format [<path> | -p <path>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument: formats the current folder.
 * `<path>` (or `-p`, `--path <path>`): formats this folder instead. It must be an
@@ -481,18 +575,25 @@ installed (otherwise an error says so). The `.clang-format` file closest to each
 file is used, and the extensions are compared without taking the case into
 account.
 
-Default extensions: `.cpp`, `.cc`, `.cxx`, `.c++`, `.cp`, `.hpp`, `.hh`, `.hxx`,
-`.h++`, `.inline.hpp`, `.inl`, `.tpp`, `.txx`, `.c`, `.h`, `.cu`, `.cuh`, `.ixx`,
-`.cppm`, `.mxx`, `.ccm`, `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.cs`, `.java`,
-`.json`, `.ipynb`, `.m`, `.mm`, `.proto`, `.protodevel`, `.textproto`, `.textpb`,
-`.txtpb`, `.pb.txt`, `.asciipb`, `.td`, `.v`, `.vh`, `.sv`, `.svh`.
-
 `.git` and `node_modules` folders are skipped (and the temporary
 `.git.jarvis-tmp` ones). A file that can't be formatted is
 reported and does not stop the others.
 
 The extensions, and the automatic run before each `jarvis push`, are set in
 `jarvis custom` > **Format**.
+
+</details>
+
+<details>
+<summary>Extensions</summary>
+
+`.cpp`, `.cc`, `.cxx`, `.c++`, `.cp`, `.hpp`, `.hh`, `.hxx`,
+`.h++`, `.inline.hpp`, `.inl`, `.tpp`, `.txx`, `.c`, `.h`, `.cu`, `.cuh`, `.ixx`,
+`.cppm`, `.mxx`, `.ccm`, `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.cs`, `.java`,
+`.json`, `.ipynb`, `.m`, `.mm`, `.proto`, `.protodevel`, `.textproto`, `.textpb`,
+`.txtpb`, `.pb.txt`, `.asciipb`, `.td`, `.v`, `.vh`, `.sv`, `.svh`.
+
+</details>
 
 ### Example
 
@@ -501,8 +602,6 @@ jarvis format
 jarvis format ../EPITA-TPs
 j fm
 ```
-
-
 
 ## Tidy Command
 
@@ -513,6 +612,9 @@ Check the style rules of the code of the current folder.
 ```bash
 jarvis tidy [-f | --fix] [--max-lines <n>] [--max-args <n>] [<path> | -p <path>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument: checks the current folder.
 * `<path>` (or `-p`, `--path <path>`): checks this folder instead.
@@ -538,6 +640,11 @@ not zero when a problem is left.
 
 `.git` and `node_modules` folders are skipped. In the lines of a function, blank
 lines, comments and lines made of braces only are not counted.
+
+</details>
+
+<details>
+<summary>Rules</summary>
 
 ### Checks
 
@@ -569,6 +676,8 @@ author.
 What is done automatically before each `jarvis push` (nothing, warn or fix;
 nothing by default) is set in `jarvis custom` > **Tidy**.
 
+</details>
+
 ### Example
 
 ```bash
@@ -579,8 +688,6 @@ jarvis tidy ../EPITA-TPs
 j t
 ```
 
-
-
 ## List Command
 
 Show the folder tree, stopping at the repositories.
@@ -588,6 +695,9 @@ Show the folder tree, stopping at the repositories.
 ```bash
 jarvis list [root | <path> | -p <path>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument (or `root`): lists the root repository.
 * `<path>` (or `-p`, `--path <path>`): lists this folder instead.
@@ -606,9 +716,9 @@ content is not shown. Hidden files are skipped and links are not followed.
 3 folders, 1 repository, 1 file
 ```
 
----
+</details>
 
-# Find Command
+## Find Command
 
 Locate the local path of a repository without touching it.
 
@@ -617,6 +727,9 @@ Locate the local path of a repository without touching it.
 ```bash
 jarvis find [root | current/c/cu/cur/curr | <repository> | <keyword>]
 ```
+
+<details>
+<summary>Details</summary>
 
 * No argument, or `root`: prints the path of the root repository.
 * `current` (or `c`, `cu`, `cur`, `curr`): prints the path of the currently
@@ -633,7 +746,7 @@ jarvis find firstname.lastname@git.forge.epita.fr:p/example/repository.git
 jarvis find "trees"
 ```
 
-
+</details>
 
 ## Go Command
 
@@ -644,6 +757,9 @@ Move into a repository. It works like `find`, but takes you there.
 ```bash
 jarvis go [root | current/c/cu/cur/curr | <repository> | <keyword>]
 ```
+
+<details>
+<summary>Details</summary>
 
 Use `current`, `c`, `cu`, `cur` or `curr` to go to the currently active
 repository.
@@ -661,7 +777,7 @@ jarvis go current
 jarvis go "trees"
 ```
 
-
+</details>
 
 ## Custom Command
 
@@ -672,6 +788,9 @@ Customize the tree structure and the format (layers, prefixes, Others, Format, T
 ```bash
 jarvis custom
 ```
+
+<details>
+<summary>Menus</summary>
 
 Menus are chosen with the arrows and enter (prefixes, names and extensions are
 typed):
@@ -696,6 +815,11 @@ typed):
 * **Save**: applies the changes to your existing repositories (they are moved) and pushes the root repository.
 * **Quit**: applies the changes to your existing repositories, without pushing.
 
+</details>
+
+<details>
+<summary>Settings</summary>
+
 The settings are stored in the `.jarvis_config` file of the root repository, so
 once pushed they are shared by every Jarvis using it (it is created with the
 default values if missing). Format and Tidy settings are saved immediately; use
@@ -708,7 +832,7 @@ Repositories in the `Others` folder are never moved (unless the folder is rename
 With the Year layer enabled, `EPITA-TPs/S1/B2/<repository>` becomes
 `EPITA-TPs/Y1/S1/B2/<repository>`.
 
-
+</details>
 
 ## Erase Command
 
@@ -721,13 +845,16 @@ cleaned repository.
 jarvis erase
 ```
 
+<details>
+<summary>Safety</summary>
+
 The command asks for confirmation before deleting anything. With backups
 disabled, the backup and the result are only local commits, and the files of the
 repositories inside are lost. The backup push
 replaces remote-only commits. Ignored files are not included in the backup.
 If needed, the command prints the Git command to restore the backed-up files.
 
-
+</details>
 
 ## Help Command
 
@@ -738,6 +865,9 @@ List the commands, or show the usage of one of them.
 ```bash
 jarvis help [command]
 ```
+
+<details>
+<summary>Details</summary>
 
 `<command>` is the name or the shortcut of a command. `jarvis <command> --help`
 works too.
@@ -750,11 +880,14 @@ jarvis help clone
 j h c
 ```
 
-
+</details>
 
 ## Counter
 
 How the Jarvis user counter works (`jarvis help counter`).
+
+<details>
+<summary>How it works</summary>
 
 Jarvis counts its users with the stars of its GitHub repository
 (`MBaptisteM/Jarvis`). The first time you use Jarvis in a terminal while
@@ -769,7 +902,7 @@ yes, a star is added to the repository with your GitHub account.
   people use Jarvis without an external server.
 * To leave the count, remove the star on the GitHub page of the repository.
 
-
+</details>
 
 ## Update Command
 
@@ -781,7 +914,8 @@ Update Jarvis to the latest version.
 jarvis update
 ```
 
-### What happens
+<details>
+<summary>What happens</summary>
 
 The installer is downloaded and run again, exactly like the first installation
 (see [Installation](#installation)): Jarvis is rebuilt and reinstalled over the
@@ -790,7 +924,7 @@ If the download fails, nothing is changed.
 
 Shortcut: `jarvis u` (or `j u`).
 
-
+</details>
 
 ## Uninstall Command
 
@@ -802,6 +936,9 @@ Remove Jarvis from the system.
 jarvis uninstall
 ```
 
+<details>
+<summary>Details</summary>
+
 Removes Jarvis, its data (session, installed dependencies), the `j` shortcut and
 the lines added to your shell startup files (the `PATH` line is kept). Your
 repositories are kept.
@@ -812,9 +949,14 @@ repositories are kept.
 Are you sure you want to uninstall Jarvis? [y/N]
 ```
 
-
+</details>
 
 ## Shortcuts
+
+`j` also works instead of `jarvis` (ex: `j c`, `j g`, `j pl`).
+
+<details>
+<summary>Shortcuts</summary>
 
 | Command     | Shortcut |
 |-------------|----------|
@@ -834,11 +976,11 @@ Are you sure you want to uninstall Jarvis? [y/N]
 `erase`, `custom` and `uninstall` have no shortcut (`erase` and `uninstall` are
 destructive on purpose).
 
-`j` also works instead of `jarvis` (ex: `j c`, `j g`, `j pl`).
+</details>
 
 ---
 
-## License
+# License
 
 Jarvis is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 You may use, modify and share it for noncommercial purposes.
