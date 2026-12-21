@@ -1,18 +1,5 @@
 #include "format_handler.h"
 
-#include <fcntl.h>
-#include <ftw.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "config.h"
-#include "ui.h"
-
 #define FORMAT_BATCH_SIZE 64
 
 // Folders never formatted
@@ -33,6 +20,8 @@ static int __HasExtension(const char *name)
     for (size_t i = 0; i < extensions_count; i++)
     {
         size_t extension_length = strlen(extensions[i]);
+        // The name must be more than the extension (".c" alone is not a file
+        // to format)
         if (length > extension_length
             && strcasecmp(name + length - extension_length, extensions[i]) == 0)
             return 1;
@@ -79,7 +68,8 @@ static int __Visit(const char *path, const struct stat *info, int type,
     return 0;
 }
 
-// clang-format -i without shell, 0 on success
+// Run clang-format -i on these files (no shell, so any file name is safe).
+// Returns 0 when it succeeded.
 static int __RunClangFormat(char **batch, size_t count)
 {
     char **argv = malloc((count + 3) * sizeof(char *));
@@ -194,6 +184,8 @@ int FormatTree(const char *folder)
         return EXIT_SUCCESS;
     }
 
+    // Formatting is done by batches ; if a batch fails, its files are
+    // retried one by one to know exactly which ones failed.
     size_t formatted = 0;
     size_t failed = 0;
     for (size_t i = 0; i < files_count; i += FORMAT_BATCH_SIZE)

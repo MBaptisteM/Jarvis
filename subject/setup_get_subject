@@ -30,11 +30,13 @@ case "$MODE" in
 esac
 
 if [ "$MODE" = "setup" ]; then
-    platform_say "Checking the dependencies (Node.js, playwright, Chromium)..."
+    platform_platform_say "Checking the dependencies (Node.js, playwright, Chromium)..."
 fi
 
-# Playwright needs recent Node.js, else private copy
-# installed for Jarvis only, no sudo
+# --- Node.js ---------------------------------------------------------------
+# Playwright needs a recent Node.js, while the one of the system (apt) is often
+# too old. When it is missing or too old, a private copy is installed for
+# Jarvis only (nothing global is touched, no sudo) and put first in the PATH.
 NODE_MIN_MAJOR=20
 NODE_INSTALL_MAJOR=22
 

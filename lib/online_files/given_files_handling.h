@@ -1,5 +1,4 @@
-#ifndef GIVEN_FILES_HANDLING_H
-#define GIVEN_FILES_HANDLING_H
+#pragma once
 
 #include <sys/types.h>
 
@@ -9,5 +8,3 @@ int GivenFilesDownload(const char *repo_name);
 int AddGivenFilesUsefulParts(const char *folder_path, pid_t pid);
 // Wait for the download "pid", extract in the folder
 int UncompressGivenFiles(const char *folder_path, pid_t pid);
-
-#endif /* GIVEN_FILES_HANDLING_H */

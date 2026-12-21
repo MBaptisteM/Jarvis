@@ -1,5 +1,4 @@
-#ifndef COURSE_H
-#define COURSE_H
+#pragma once
 
 #include <stddef.h>
 
@@ -21,5 +20,3 @@ int IsCourseFolder(const char *folder, const CourseId *id);
 void CourseFolder(const char *url, char *out, size_t size);
 // Existing folder of a registered repository (malloc'd), NULL if not found
 char *LocateRepository(const char *root, const char *url, const char *name);
-
-#endif /* COURSE_H */

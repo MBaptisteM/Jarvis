@@ -1,15 +1,5 @@
 #include "ui.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
-#include <sys/types.h>
-#include <unistd.h>
-
 typedef struct
 {
     const char *border;
@@ -140,7 +130,8 @@ static size_t __Chunk(const char *p, int width)
     return last_space > 0 ? last_space : i;
 }
 
-// Strip ANSI codes, tabs and trailing new lines
+// Remove ANSI codes, \r and tabs, and the trailing newlines (keeps the box
+// aligned)
 static void __Sanitize(char *s)
 {
     char *w = s;
@@ -177,7 +168,8 @@ static const char *__StripPrefix(const char *message)
 // Set by UiPanelBold : the text of the rows is drawn in bold
 static int __bold_text = 0;
 
-// Write row text, bold state kept between rows
+// Write the text of a row : the marks UI_BOLD / UI_NORMAL become escape codes
+// (or nothing without colors). "bold" is kept from a row to the next one.
 static void __PutText(FILE *mem, const Style *style, const char *p, size_t n,
                       int *bold)
 {
@@ -250,6 +242,7 @@ static void __Render(FILE *stream, UiKind kind, const char *title,
         return;
     }
 
+    // Top : ╭─ Title ────╮
     int dashes = width - __Cols(title, strlen(title)) - 5;
     if (dashes < 1)
         dashes = 1;
@@ -260,6 +253,7 @@ static void __Render(FILE *stream, UiKind kind, const char *title,
         fprintf(mem, "─");
     fprintf(mem, "╮%s\n", style.reset);
 
+    // Rows
     int bold = 0;
     while (1)
     {
@@ -284,12 +278,14 @@ static void __Render(FILE *stream, UiKind kind, const char *title,
         line = newline + 1;
     }
 
+    // Bottom : ╰────╯
     fprintf(mem, "%s╰", style.border);
     for (int i = 0; i < width - 2; i++)
         fprintf(mem, "─");
     fprintf(mem, "╯%s\n", style.reset);
     fclose(mem);
 
+    // One single write so that two processes do not mix their panels
     fflush(stdout);
     fflush(stream);
     size_t done = 0;

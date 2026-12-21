@@ -1,21 +1,4 @@
-#include <ctype.h>
-#include <dirent.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "choice.h"
-#include "config.h"
-#include "info_file.h"
-#include "repo_push.h"
-#include "root_repo.h"
-#include "ui.h"
+#include "custom.h"
 
 #define PREFIX_MAX_LENGTH 32
 #define OTHERS_MAX_LENGTH 64
@@ -23,13 +6,16 @@
 static const char *LAYERS[3] = { "year", "semester", "bimester" };
 static const char *LABELS[3] = { "Year", "Semester", "Bimester" };
 
-// Current "Others" folder on disk, used for renames
+// Name of the "Others" folder as it is on disk (read when the command starts,
+// updated once the tree has been reorganized), so that a rename moves the
+// repositories of the old folder
 static char *others_on_disk = NULL;
 
 static int __MatchLayer(const char *component, size_t length, int *layer,
                         long *number);
 
-// Save one setting in <root>/.jarvis_config
+// Settings are stored in <root repository>/.jarvis_config (shared by every
+// Jarvis using this root repository once it is pushed)
 static void __Save(const char *key, const char *value)
 {
     if (SetConfigValue(key, value) != EXIT_SUCCESS)
@@ -73,7 +59,8 @@ static void __Report(char **report, size_t *size, const char *format, ...)
     va_end(ap);
 }
 
-// Preview repo place for sample courses
+// Show where a repository of the 4th year / 2nd semester... would go
+// (bimester 8 = semester 4 = year 2)
 static void __PrintCurrent(void)
 {
     char *folders[3];
@@ -170,7 +157,8 @@ static int __AskPrefix(int layer_index)
     return 1;
 }
 
-// Single folder name, not a layer name (ex : S1)
+// The name of the "Others" folder is a single folder name, and must not be
+// mistaken for a layer folder (ex : S1)
 static int __IsValidOthersName(const char *name)
 {
     size_t length = strlen(name);
@@ -299,7 +287,9 @@ static int __LayersMenu(void)
     return changed;
 }
 
-// Automatic format settings
+// ---------------------------------------------------------------------------
+// Format : automatic "jarvis format" before each push, and its extensions
+// ---------------------------------------------------------------------------
 
 typedef struct
 {
@@ -409,7 +399,8 @@ static void __PrintExtensions(void)
     __FreeList(&list);
 }
 
-// Ask comma separated extensions, empty list if none
+// Ask extensions (separated by commas), return the normalized ones. The
+// invalid entries are reported. NULL list items when nothing was typed.
 static ExtensionList __AskExtensions(const char *question)
 {
     ExtensionList result = { NULL, 0 };
@@ -485,6 +476,7 @@ static int __AddExtensions(void)
     else if (new_count == 0)
         UiInfo("Nothing changed.");
 
+    // Items moved to the list were set to NULL in "added"
     for (size_t i = 0; i < added.count; i++)
         free(added.items[i]);
     free(added.items);
@@ -608,7 +600,8 @@ static int __FormatMenu(void)
     return changed;
 }
 
-// Ask and save new function limit, 1 if changed
+// Returns 1 when a setting changed
+// Ask a new function limit and save it. 1 when changed
 static int __AskTidyLimit(const char *key, const char *what)
 {
     UiQuestion("Maximum number of %s per function (1 to %d) ?", what,
@@ -724,7 +717,9 @@ static int __Reset(void)
     return 1;
 }
 
-// Apply organization to existing tree
+// ---------------------------------------------------------------------------
+// Apply the organization to the existing tree
+// ---------------------------------------------------------------------------
 
 typedef struct
 {
@@ -765,7 +760,8 @@ static void __PathListAdd(PathList *list, const char *path)
     list->count++;
 }
 
-// All nested repos of root, not explored inside
+// Every nested repository (folder containing a .git) of the root repository.
+// The root's own .git is ignored and a nested repository is not explored.
 static void __CollectRepos(const char *dir_path, PathList *list)
 {
     DIR *dir = opendir(dir_path);
@@ -797,7 +793,8 @@ static void __CollectRepos(const char *dir_path, PathList *list)
     closedir(dir);
 }
 
-// Bimester of course url, 0 if not EPITA one
+// Same rule as clone.c : <letters>-<3 digits>-<letter>-<2 digits>-<4 digits>
+// Returns the bimester number, or 0 if the url is not an EPITA course url.
 static int __CourseBimester(const char *url)
 {
     const char *start = url;
@@ -943,7 +940,10 @@ static void __RemoveEmptyParents(const char *dir, const char *root)
     free(copy);
 }
 
-// Match <prefix><number>, default or configured prefix
+// Match a folder name against the layers. A folder is exactly <prefix><number>
+// where the prefix is the default one (Y / S / B) or the one currently
+// configured, so a tree organized with an older configuration is still read
+// correctly. Unexpected names (ex : S-14) never match.
 static int __MatchLayer(const char *component, size_t length, int *layer,
                         long *number)
 {
@@ -992,7 +992,9 @@ static int __MatchLayer(const char *component, size_t length, int *layer,
     return 0;
 }
 
-// Bimester from current place in tree, 0 if unknown
+// Deduce the bimester of a repository from where it currently is in the tree
+// (ex : root/S1/B2/repo -> 2, root/Y1/S1/B2/repo -> 2). 0 if it can't be
+// deduced (Others folder, unknown layout...).
 static int __InferBimester(const char *root, const char *repo)
 {
     size_t root_len = strlen(root);
@@ -1003,6 +1005,7 @@ static int __InferBimester(const char *root, const char *repo)
     if (relative == NULL)
         err(EXIT_FAILURE, "strdup");
 
+    // Remove the name of the repository, keep the layer folders
     char *last_slash = strrchr(relative, '/');
     if (last_slash == NULL)
     {
@@ -1052,7 +1055,9 @@ static int __PathListHas(const PathList *list, const char *path)
     return 0;
 }
 
-// Repos guessed from layer folders, .git not needed
+// Repositories found by the shape of the tree : inside a chain of layer
+// folders (ex : S1/B2), every folder that is not a deeper layer is a
+// repository, whether or not it contains a .git
 static void __CollectByLayout(const char *dir_path, int previous_layer,
                               PathList *list)
 {
@@ -1085,7 +1090,8 @@ static void __CollectByLayout(const char *dir_path, int previous_layer,
     closedir(dir);
 }
 
-// Submodules of .gitmodules, even not initialized
+// Submodules declared in .gitmodules : they count as repositories even when
+// their folder has no .git (submodule not initialized)
 static void __CollectSubmodules(const char *root, PathList *list)
 {
     int pipe_fds[2];
@@ -1120,6 +1126,7 @@ static void __CollectSubmodules(const char *root, PathList *list)
         {
             line[strcspn(line, "\r\n")] = '\0';
 
+            // "submodule.<name>.path <relative path>"
             char *space = strchr(line, ' ');
             if (space == NULL || space[1] == '\0')
                 continue;
@@ -1145,7 +1152,11 @@ static void __CollectSubmodules(const char *root, PathList *list)
     waitpid(pid, &status, 0);
 }
 
-// New parent for repo of old "Others", NULL if none
+// A repository sitting in the previous "Others" folder goes in the new one.
+// Returns the new parent folder (malloc'd), NULL if the repository is not
+// concerned.
+// A repository is either directly in the folder (Others/<repo>) or in the
+// folder of its project (Others/<project>/<repo>, made by "jarvis fill").
 static char *__OthersTarget(const char *root, const char *repo)
 {
     if (others_on_disk == NULL)
@@ -1196,11 +1207,12 @@ static char *__OthersTarget(const char *root, const char *repo)
     return target;
 }
 
-// Move repos to new layout : moved count, -1 on error
+// Move every cloned repository to the place given by the current layers.
+// Returns how many repositories were moved, -1 on a fatal error.
 static int __ApplyOrganization(void)
 {
-    char *root = RootFind();
-    if (root == NULL)
+    char *root = NULL;
+    if (ReadRootPath(&root) != EXIT_SUCCESS || root == NULL)
     {
         UiWarning("Root repository not found, the tree was not "
                   "reorganized.");
@@ -1233,12 +1245,15 @@ static int __ApplyOrganization(void)
         int bimester = url == NULL ? 0 : __CourseBimester(url);
         free(url);
 
+        // The url has no course id : use the place of the repository now
         if (bimester < 1)
             bimester = __InferBimester(root, repo);
 
         char *target_parent = NULL;
         if (bimester < 1)
         {
+            // Not deducible (Others folder, classic clone...) : only moved
+            // when the "Others" folder has been renamed
             target_parent = __OthersTarget(root, repo);
             if (target_parent == NULL)
             {
@@ -1287,6 +1302,8 @@ static int __ApplyOrganization(void)
                     err(EXIT_FAILURE, "strdup");
                 *strrchr(old_parent, '/') = '\0';
 
+                // "git mv" keeps .gitmodules and the index valid, plain
+                // rename for repositories that are not submodules
                 char *git_mv[] = { "git", "-C",         root,        "mv",
                                    "--",  (char *)repo, destination, NULL };
                 if (__RunProgram(git_mv) != EXIT_SUCCESS
@@ -1329,6 +1346,7 @@ static int __ApplyOrganization(void)
     free(current);
     free(root);
 
+    // The "Others" folder on disk now follows the configuration
     free(others_on_disk);
     others_on_disk = GetOthersFolderName();
 
@@ -1371,6 +1389,8 @@ int main(int argc, char *argv[])
     if (argc > 1)
         errx(EXIT_FAILURE, "Usage: jarvis custom");
 
+    // Reading the settings creates .jarvis_config (default values) in the
+    // root repository when it doesn't exist yet
     char *root = RootFind();
     if (root == NULL)
         errx(EXIT_FAILURE,
@@ -1418,10 +1438,12 @@ int main(int argc, char *argv[])
             updated = __AskOthers();
             break;
         case 4:
+            // Saved at once in .jarvis_config, no change in the tree
             if (__FormatMenu())
                 format_changed = 1;
             break;
         case 5:
+            // Saved at once in .jarvis_config, no change in the tree
             if (__TidyMenu())
                 format_changed = 1;
             break;
@@ -1429,6 +1451,7 @@ int main(int argc, char *argv[])
             updated = __Reset();
             break;
         case 8:
+            // Save : apply the organization, then push the root repository
             if (__Finish(1) == EXIT_SUCCESS)
                 changed = format_changed = 0;
             break;
@@ -1444,6 +1467,7 @@ int main(int argc, char *argv[])
         }
     }
 
+    // Quit : apply the pending changes to the current tree (no push)
     if (changed)
     {
         int result = __Finish(0);

@@ -1,16 +1,5 @@
 #include "choice.h"
 
-#include <errno.h>
-#include <poll.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/types.h>
-#include <termios.h>
-#include <unistd.h>
-
-#include "ui.h"
-
 #define CHOICE_TICK_MS 100 // how often the state of the terminal is checked
 #define CHOICE_ESC_MS 50 // wait for the rest of an arrow key (ESC [ A)
 
@@ -18,13 +7,16 @@
 static struct termios choice_raw;
 static int choice_raw_valid = 0;
 
-// Terminal width at last draw, 0 if unknown
+// Width of the terminal when the menu was last drawn (0 : unknown, the options
+// are then never cut)
 static int choice_columns = 0;
 
 // Returned by __ReadByte when the window was resized
 #define CHOICE_RESIZED 2
 
-// 1 if terminal width changed since last call
+// Has the window been resized since the last call ? The width is compared at
+// each tick, so it works wherever the OS can give the size of the terminal,
+// with no signal handler to interrupt the calls.
 static int __WindowResized(void)
 {
     int now = UiTerminalColumns(stdout);
@@ -35,7 +27,10 @@ static int __WindowResized(void)
     return 1;
 }
 
-// Restore raw mode if another process reset it
+// Another process can put the terminal back in normal mode while a question is
+// displayed (a download that ends in the background, a git / ssh command...) :
+// the keys are then written on the screen (^[[A, ^[[B) instead of being read
+// by the menu. Check it and set the raw mode again if needed.
 static void __KeepRawMode(void)
 {
     struct termios now;
@@ -46,7 +41,10 @@ static void __KeepRawMode(void)
         tcsetattr(STDIN_FILENO, TCSANOW, &choice_raw);
 }
 
-// 1 : byte | 0 : timeout | -1 : end | CHOICE_RESIZED
+// Read one byte of stdin without ever staying blocked with a wrong terminal
+// state. timeout_ms < 0 : wait as long as needed.
+// 1 : a byte was read | 0 : timeout | -1 : end of input | CHOICE_RESIZED : the
+// window was resized (only when waiting without timeout)
 static int __ReadByte(unsigned char *c, int timeout_ms)
 {
     int waited = 0;
@@ -85,13 +83,15 @@ static int __ReadByte(unsigned char *c, int timeout_ms)
     }
 }
 
-// Empty option : blank separator, not selectable
+// An empty option ("") is a blank separator : it is displayed as an empty line
+// and can never be selected
 static int __Selectable(const char *options[], int index)
 {
     return options[index][0] != '\0';
 }
 
-// Next selectable option, looping
+// Next selectable option from "from" in the direction step (+1 / -1), looping.
+// Stays on "from" when there is no other selectable option.
 static int __NextSelectable(const char *options[], int num_choices, int from,
                             int step)
 {
@@ -105,7 +105,9 @@ static int __NextSelectable(const char *options[], int num_choices, int from,
     return from;
 }
 
-// One row per option, cut with ellipsis
+// An option is displayed on one terminal row : when the window is too narrow it
+// is cut and ends with an ellipsis, so that the cursor moves used to redraw the
+// menu stay right
 static void __PrintOption(const char *text)
 {
     size_t length = strlen(text);
@@ -113,6 +115,7 @@ static void __PrintOption(const char *text)
 
     if (choice_columns > 0)
     {
+        // "> " before the text, and the last column is kept free
         int room = choice_columns > 11 ? choice_columns - 3 : 8;
         size_t fit = UiFitBytes(text, room);
         cut = fit < length;
@@ -148,16 +151,12 @@ static void __EraseMenu(int num_choices)
     fflush(stdout);
 }
 
-static void __EnableRawMode(struct termios *orig);
-
-static void __DisableRawMode(struct termios *orig);
-
-// Arrow menu : chosen index, -1 if input closed
+// Let the user choose and option and return the index of the option
+// (-1 if the input is closed). Empty options ("") are blank separators that
+// cannot be selected, the index returned still counts them. The menu is drawn
+// again when the window is resized.
 int ChoiceMCQ(const char *options[], int num_choices)
 {
-    if (!isatty(STDIN_FILENO))
-        return -1;
-
     struct termios orig;
     __EnableRawMode(&orig);
     choice_columns = UiTerminalColumns(stdout);
@@ -186,6 +185,7 @@ int ChoiceMCQ(const char *options[], int num_choices)
 
         if (c == 27)
         {
+            // Arrow : ESC [ A / ESC [ B (ESC O A / ESC O B in some terminals)
             unsigned char start;
             unsigned char dir;
             if (__ReadByte(&start, CHOICE_ESC_MS) == 1

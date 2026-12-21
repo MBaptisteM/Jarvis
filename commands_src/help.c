@@ -1,10 +1,4 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <unistd.h>
-
-#include "ui.h"
+#include "help.h"
 
 #define MAX_ROWS 24
 #define MAX_EXAMPLES 5
@@ -130,14 +124,12 @@ static const Command COMMANDS[] = {
       .shortcut = "ps",
       .group = "Repositories",
       .usage =
-          "jarvis push [root | current/c/cu/cur/curr] [<tag>] [-n <name>] "
+          "jarvis push [root | current/c/cu/cur/curr | <path>] [-n <name>] "
           "[-t <tag>] [-p <path>]",
       .summary = "Commit and push a repository and the root repository.",
       .details =
-          "Adds (the whole repository, even from a subfolder), commits and "
-          "pushes a repository, then updates and pushes the "
-          "root repository (only committed when backups are disabled). The "
-          "files of each commit are listed. A "
+          "Adds, commits and pushes a repository, then updates and pushes the "
+          "root repository (only committed when backups are disabled). A "
           "folder of the root repository which is not a repository of its own "
           "pushes the root repository. The commit name is generated automatically unless "
           "one is given (or it is the name of the tag, if any). If the "
@@ -157,7 +149,9 @@ static const Command COMMANDS[] = {
       .rows_title = "Arguments",
       .rows = { { "root", "Push only the root repository." },
                 { "current (c/cu/cur/curr)", "Push the current repository." },
-                { "<tag>", "Same as -t <tag>." },
+                { "<path>",
+                  "Push the repository at this path (default: the "
+                  "current folder)." },
                 { "-n, --name <name>",
                   "Name of the commit (generated when "
                   "missing)." },
@@ -165,29 +159,12 @@ static const Command COMMANDS[] = {
                   "Create and push a tag named <name>-<number> "
                   "(ex : v1-0)." },
                 { "-p, --path <path>",
-                  "Push the repository at this path (default: the current "
-                  "folder), root and current work too." },
+                  "Same as <path> (root and current "
+                  "work too)." },
                 { NULL, NULL } },
-      .examples = { "jarvis push", "jarvis push v1", "jarvis push root",
+      .examples = { "jarvis push", "jarvis push current", "jarvis push root",
                     "jarvis push -n \"Fix bug\" -t v1 -p ~/TPs/my_repo",
                     "jarvis push --name=\"Fix bug\" --path current", NULL } },
-
-    { .name = "list",
-      .shortcut = "ls",
-      .group = "Navigation",
-      .usage = "jarvis list [root | <path> | -p <path>]",
-      .summary = "Show the folder tree, stopping at the repositories.",
-      .details =
-          "Displays the tree of the root repository (or of a folder) like the "
-          "tree command, but repositories are marked [repo] and their content "
-          "is not shown. Hidden files are not shown.",
-      .rows_title = "Arguments",
-      .rows = { { "root", "List the root repository (default)." },
-                { "<path>", "List this folder instead." },
-                { "-p, --path <path>", "Same as <path>." },
-                { NULL, NULL } },
-      .examples = { "jarvis list", "jarvis ls .",
-                    "jarvis list -p ~/EPITA-TPs/S1", NULL } },
 
     { .name = "find",
       .shortcut = "f",
@@ -537,7 +514,8 @@ static void __PanelBottom(int width)
     fprintf(out, "╯%s\n", K_RESET);
 }
 
-// Wrapped row, empty name column if name_width is 0
+// One row, the text is wrapped on several lines when it is too long. The name
+// column is empty when name_width is 0.
 static void __PanelRow(int width, int name_width, const char *name,
                        const char *text, const char *text_color)
 {
@@ -617,6 +595,7 @@ static void __PrintGeneralHelp(void)
 
     __PrintUsage("jarvis COMMAND [ARGS]...");
 
+    // Same name column in every panel
     int global_width = 0;
     for (size_t i = 0; i < COMMAND_COUNT; i++)
     {

@@ -42,8 +42,4 @@ clean:
 	rm -f $(MAIN_BIN) $(CMD_BINS) $(CMD_SCRIPTS)
 	find lib -name '*.o' -delete
 
-# Testsuite, ex : make test T="push clone:menu" (see test/README.md)
-test:
-	bash test/run.sh $(T)
-
-.PHONY: all clean test
+.PHONY: all clean

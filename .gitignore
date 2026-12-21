@@ -1,4 +1,9 @@
+# Build outputs
 *.o
+bin/
+commands/
+
+# Local data
 .code
 TPs
 EPITA-TPs

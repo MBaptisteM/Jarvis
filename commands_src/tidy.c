@@ -1,16 +1,4 @@
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-#include "choice.h"
-#include "config.h"
-#include "tidy_handler.h"
-#include "ui.h"
-
-#define USAGE                                                                  \
-    "Usage: jarvis tidy [-f | --fix] [--max-lines <n>] [--max-args <n>] "      \
-    "[<path> | -p <path>]"
+#include "tidy.h"
 
 // Value of "name <n>" or "name=<n>", NULL if argv[*k] is not this option
 static const char *__LimitValue(int argc, char *argv[], int *k,
@@ -37,7 +25,8 @@ static int __ParseLimit(const char *value)
     return limit;
 }
 
-// Offer to fix problems, returns remaining count
+// Problems were found without --fix : if some of them can be fixed, ask
+// whether to fix them. Returns the number of problems left.
 static int __OfferFix(const char *path, int problems)
 {
     if (problems <= 0 || TidyLastFixable() == 0 || !isatty(STDIN_FILENO))
@@ -67,6 +56,7 @@ int main(int argc, char *argv[])
     {
         const char *value = argv[k];
 
+        // -f, --fix : fix what can be fixed
         if (strcmp(argv[k], "-f") == 0 || strcmp(argv[k], "--fix") == 0)
         {
             fix = 1;
@@ -85,6 +75,7 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        // -p <path>, --path <path>, --path=<path>
         if (strcmp(argv[k], "-p") == 0 || strcmp(argv[k], "--path") == 0)
         {
             if (k + 1 >= argc)
@@ -118,9 +109,10 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
 
-    TidySetLimits(max_lines ? max_lines : GetTidyMaxLines(),
-                  max_args ? max_args : GetTidyMaxArgs());
+    TidySetLimits((size_t)(max_lines ? max_lines : GetTidyMaxLines()),
+                  (size_t)(max_args ? max_args : GetTidyMaxArgs()));
 
+    // Problems left (or the folder could not be browsed) : not zero
     int problems = fix ? TidyTreeFix(path) : __OfferFix(path, TidyTree(path));
     return problems == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

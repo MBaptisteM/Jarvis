@@ -1,5 +1,6 @@
 #include "install_handler.h"
 
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 

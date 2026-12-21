@@ -1,7 +1,5 @@
-#ifndef FORMAT_HANDLER_H
-#define FORMAT_HANDLER_H
+#pragma once
 
-// Format matching files, EXIT_SUCCESS if all done
+// clang-format -i on every file of "folder" with a configured extension
+// EXIT_SUCCESS when everything was formatted
 int FormatTree(const char *folder);
-
-#endif /* FORMAT_HANDLER_H */

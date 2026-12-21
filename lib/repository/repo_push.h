@@ -1,5 +1,4 @@
-#ifndef REPO_PUSH_H
-#define REPO_PUSH_H
+#pragma once
 
 // Result of the push functions
 enum
@@ -25,10 +24,9 @@ int PushRepoStatus(const char *repo_path, const char *commit_name, char *tag);
 // -1 if the folder does not exist, else EXIT_SUCCESS / EXIT_FAILURE
 int PushRepo(const char *repo_path, const char *commit_name, char *tag);
 
-// Add nested repos to .gitmodules, NULL = cwd
+// Declare in .gitmodules the nested repositories missing from it
+// "repo_path" NULL : current folder. 0 on success
 int HealSubmodules(const char *repo_path);
 
 // atexit handler : reap children, restore the terminal
 void CleanupOnExit(void);
-
-#endif /* REPO_PUSH_H */

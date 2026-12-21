@@ -1,12 +1,4 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-#include "repo_push.h"
-#include "root_repo.h"
-#include "tree_structure.h"
-#include "ui.h"
+#include "erase.h"
 
 static int __IsGitRoot(void)
 {
@@ -41,6 +33,7 @@ static int __GetHeadHash(char *hash, size_t hash_size)
 
 static void __PrintRestoreCommand(const char *root_path, const char *hash)
 {
+    // Path between single quotes, every ' becomes '\''
     char *quoted = malloc(4 * strlen(root_path) + 3);
     if (quoted == NULL)
         err(EXIT_FAILURE, "malloc");
@@ -123,7 +116,7 @@ int main(int argc, char *argv[])
              "ERROR Could not identify the root backup commit; nothing was "
              "deleted");
 
-    if (CleanFolder(root_path) != EXIT_SUCCESS)
+    if (CleanFolder(".") != EXIT_SUCCESS)
     {
         __PrintRestoreCommand(root_path, backup_hash);
         free(root_path);

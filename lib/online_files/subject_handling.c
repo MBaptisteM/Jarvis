@@ -1,35 +1,27 @@
 #include "subject_handling.h"
 
-#include <ctype.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "get_documents.h"
-#include "info_file.h"
-#include "paths.h"
-#include "ui.h"
-
 #define TREE_NAME_MAX 256
 #define TREE_DEPTH_MAX 64
+
+#include <ctype.h>
 
 // Get the subject
 int SubjectDownload(const char *repo_name)
 {
+    // printf("Trying to get the subject...\n");
+
     int subject_result = GetSubject(repo_name);
 
     if (subject_result)
     {
+        // printf("Second try to get the subject...\n");
         subject_result = GetSubject(repo_name);
     }
 
     if (subject_result)
         return EXIT_FAILURE;
 
+    // printf("\033[32mSubject downloaded.\033[0m\n");
     return EXIT_SUCCESS;
 }
 
@@ -268,6 +260,7 @@ char *GetSubjectModules(const char *subject_path)
 
                 char *end = strstr(start, "</h2>");
 
+                // h2 fully in the buffer
                 if (end)
                 {
                     *end = 0;
@@ -323,6 +316,7 @@ char *GetSubjectModules(const char *subject_path)
             fclose(file);
             return NULL;
         }
+        // Used in a folder name : no '/'
         modules[i++] = (char)(character == ',' || character == '/'
                                   ? '-'
                                   : tolower(character));

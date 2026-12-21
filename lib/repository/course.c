@@ -1,6 +1,7 @@
 #include "course.h"
 
 #include <ctype.h>
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +9,6 @@
 
 #include "config.h"
 #include "tree_structure.h"
-#include "ui.h"
 
 int IsEpitaUrl(const char *url)
 {
@@ -24,6 +24,7 @@ static int __ParsePart(const char *start, size_t length, CourseId *id)
     if (i == 0 || length - i != 14)
         return EXIT_FAILURE;
 
+    // d : digit, a : letter
     static const char *shape = "-ddd-a-dd-dddd";
     const char *p = start + i;
     for (size_t k = 0; shape[k] != '\0'; k++)

@@ -1,20 +1,5 @@
 #include "get_documents.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "paths.h"
-#include "ui.h"
-
 #define BEGINING_REPO_LOCAL_PATH "forge.epita.fr:p/"
 #define JARVIS_DETACH_TTY "</dev/null 2>&1"
 #define SPINNER_LOG_MAX 16384
@@ -43,6 +28,7 @@ static void __DrawSpinner(size_t frame, const char *label, const char *last)
         if (length > (size_t)room)
         {
             length = (size_t)room;
+            // Do not cut a UTF-8 character in half
             while (length > 0 && ((unsigned char)last[length] & 0xC0) == 0x80)
                 length--;
         }
@@ -51,8 +37,11 @@ static void __DrawSpinner(size_t frame, const char *label, const char *last)
     fflush(stdout);
 }
 
-// Run command with spinner and last output line.
-// Returns exit code, -1 if not run
+// Run a shell command while showing a spinner and the last line of its output,
+// so the user can see that something is happening (installation, download...).
+// Without a terminal (pipe, script) the output is simply passed through.
+// The output of a failed command is displayed. Returns the exit code of the
+// command (-1 if it could not be run).
 static int __RunWithSpinner(const char *label, const char *cmd)
 {
     int interactive = isatty(STDOUT_FILENO);
@@ -73,6 +62,7 @@ static int __RunWithSpinner(const char *label, const char *cmd)
     if (pid == 0)
     {
         close(fds[0]);
+        // Nobody can answer a question while the spinner is running
         int null_fd = open("/dev/null", O_RDONLY);
         if (null_fd >= 0)
         {
@@ -133,6 +123,7 @@ static int __RunWithSpinner(const char *label, const char *cmd)
             }
             else
             {
+                // Keep the end of the output, shown if the command fails
                 if (log != NULL)
                 {
                     size_t size = (size_t)count;
@@ -146,6 +137,7 @@ static int __RunWithSpinner(const char *label, const char *cmd)
                     log_length += size;
                 }
 
+                // Remember the last line (colors and control codes removed)
                 for (ssize_t i = 0; i < count; i++)
                 {
                     unsigned char c = (unsigned char)buf[i];
@@ -173,6 +165,8 @@ static int __RunWithSpinner(const char *label, const char *cmd)
             }
         }
 
+        // No clock needed : one frame at each pause of the command (poll
+        // timeout), and one every few reads when it writes without stopping
         if (interactive && open_pipe && (ready == 0 || ++reads % 8 == 0))
             __DrawSpinner(frame++, label, last);
     }
@@ -214,8 +208,12 @@ static void __ExportInfoPath(void)
     free(info_path);
 }
 
-// Install Node.js, playwright, Chromium once,
-// before parallel downloads start
+// Install (visibly) what setup_get_subject needs : Node.js, playwright,
+// Chromium. Done once, in the foreground, before any background download starts
+// : the parallel children do not install the same packages at the same time. A
+// spinner and the last line of the installation output are displayed, so the
+// first run does not look frozen.
+// EXIT_SUCCESS if everything is ready.
 int EnsureDependencies(void)
 {
     const char *subject_path = GetSubjectFolderPath();
@@ -256,6 +254,7 @@ int DownloadPage(const char *url, const char *file_name)
     char auth_path[512];
     snprintf(auth_path, sizeof(auth_path), "%s/auth.json", subject_path);
 
+    // If not already Auth
     if (access(auth_path, F_OK) != 0 && Auth() != EXIT_SUCCESS)
         errx(EXIT_FAILURE,
              "ERROR You are not authenticated. Run 'jarvis auth' "
@@ -296,11 +295,13 @@ int GetSubject(const char *repo_name)
     char auth_path[512];
     snprintf(auth_path, sizeof(auth_path), "%s/auth.json", subject_path);
 
+    // If not already Auth
     if (access(auth_path, F_OK) != 0 && Auth() != EXIT_SUCCESS)
         errx(EXIT_FAILURE,
              "ERROR You are not authenticated. Run 'jarvis auth' "
              "and sign in to the forge.");
 
+    // Get subject
     char cmd_subject[1024];
     snprintf(cmd_subject, sizeof(cmd_subject),
              "%s/./setup_get_subject run \"%s%s%s\" %s " JARVIS_DETACH_TTY,
@@ -333,11 +334,13 @@ int GetGivenFiles(const char *repo_name)
     char auth_path[512];
     snprintf(auth_path, sizeof(auth_path), "%s/auth.json", subject_path);
 
+    // If not already Auth
     if (access(auth_path, F_OK) != 0 && Auth() != EXIT_SUCCESS)
         errx(EXIT_FAILURE,
              "ERROR You are not authenticated. Run 'jarvis auth' "
              "and sign in to the forge.");
 
+    // Get given files
     char cmd_given_files[1024];
     snprintf(cmd_given_files, sizeof(cmd_given_files),
              "%s/./setup_get_subject download \"%s%s%s\" %s "
@@ -358,7 +361,11 @@ int GetGivenFiles(const char *repo_name)
 #define AUTH_CHECK_FILE "AuthCheck.html"
 #define AUTH_CHECK_MAX (2 * 1024 * 1024)
 
-// 1 if saved session is signed in, auth.json not enough
+// Check that the saved session really is a signed-in one : the home page is
+// downloaded with it and must not be the sign-in form (password field), and
+// must contain the projects. A window closed without signing in, or wrong
+// credentials, still leave an auth.json behind : its presence proves nothing.
+// 1 : signed in | 0 : not signed in (or impossible to check)
 static int __SessionIsValid(const char *subject_path)
 {
     char *jarvis_path = NULL;
@@ -414,6 +421,7 @@ static int __SessionIsValid(const char *subject_path)
 // Lines written by the script that Jarvis now says itself, with its own style
 static int __IsAuthNoise(const char *line)
 {
+    // The script writes colors in the middle of its sentences
     return strstr(line, "JARVIS_AUTH_WINDOW") != NULL
         || strstr(line, "connect to your forge account") != NULL
         || strstr(line, "Then close the window") != NULL
@@ -433,12 +441,17 @@ static int __AuthBrowser(const char *subject_path, const char *auth_path)
            "to prepare it)...");
     fflush(stdout);
 
+    // A session left by a previous run must not count as a success
     remove(auth_path);
 
     FILE *script = popen(cmd, "r");
     if (script == NULL)
         UiErrx(EXIT_FAILURE, "Impossible to start the authentication.");
 
+    // Keep the output of the script (packages installation...) but not its
+    // own messages
+    // The instructions are shown right when the window opens, after the
+    // installation output, so they stay visible
     int shown = 0;
     char line[512];
     while (fgets(line, sizeof(line), script) != NULL)
@@ -505,7 +518,8 @@ int Auth(void)
     return __AuthBrowser(subject_path, auth_path);
 }
 
-// Forget bad session and sign in again
+// The saved session does not work (expired, never signed in...) : forget it,
+// tell the user and ask to sign in again. EXIT_SUCCESS once signed in.
 int Reauth(void)
 {
     char auth_path[512];

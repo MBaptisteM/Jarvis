@@ -1,29 +1,4 @@
-#include <ctype.h>
-#include <dirent.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "choice.h"
-#include "config.h"
-#include "counter.h"
-#include "course.h"
-#include "current_handling.h"
-#include "get_documents.h"
-#include "given_files_handling.h"
-#include "info_file.h"
-#include "paths.h"
-#include "repo_push.h"
-#include "root_repo.h"
-#include "subject_handling.h"
-#include "tree_structure.h"
-#include "ui.h"
+#include "clone.h"
 
 // Last component of a path
 static const char *__BaseName(const char *path)
@@ -54,64 +29,16 @@ static int __IsNewRepository(const char *path)
     return IsEmpty(path) && system(command) != 0;
 }
 
-static void __PrintPages(const char *local_url_repo);
-
-static int __RenameRepo(char *repo_path, char *repo_name);
-
-static char **__GetRelavitvePath(char *repo_name, size_t *size);
-
-static int __OneLayerFindOrCreate(char *path, char *name, int is_folder);
-
-// Plain clone, root push declares submodule after 1st commit
-static void __CloneEmptyRepository(const char *url, const char *path)
-{
-    char *command = NULL;
-    if (asprintf(&command,
-                 "dir=$(git -C \"%s\" rev-parse --absolute-git-dir) "
-                 "&& case $dir in */modules/*) rm -rf -- \"$dir\" ;; esac "
-                 "&& rm -rf -- \"%s\" && git clone -q \"%s\" \"%s\"",
-                 path, path, url, path)
-        < 0)
-        err(EXIT_FAILURE, "asprintf");
-    if (system(command))
-        errx(EXIT_FAILURE, "ERROR Impossible to clone the repository");
-    free(command);
-}
-
-// Done in a child : the root push changes the current folder
-static void __PushRootAfterClone(const char *url)
-{
-    fflush(stdout);
-    pid_t pid = fork();
-    if (pid < 0)
-        err(EXIT_FAILURE, "fork");
-    if (pid == 0)
-    {
-        char *name;
-        if (ReadInfo(url, &name))
-            errx(EXIT_FAILURE, "Impossible to read info file");
-
-        char commit_name[strlen(name) + SIZE_OF_STRING];
-        snprintf(commit_name, sizeof(commit_name), "Clone %s", name);
-        free(name);
-
-        exit(AddRepoRoot() || PushRepoRoot(commit_name));
-    }
-
-    int status = 0;
-    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)
-        || WEXITSTATUS(status) != 0)
-        UiWarning("The root repository could not be pushed, run 'jarvis push "
-                  "root'.");
-}
-
 int main(int argc, char *argv[])
 {
     atexit(CleanupOnExit);
     char *current_repo_url = NULL;
 
+    // Ask once if the user accepts to be counted (GitHub star)
     CounterAsk();
 
+    // Case no argument, or "all": clone the root EPITA-TPs repository itself
+    // (bootstrap), instead of a specific TP repository.
     if (argc < 2 || strcasecmp(argv[1], "all") == 0)
     {
         char *root = RootEnsure();
@@ -124,6 +51,8 @@ int main(int argc, char *argv[])
 
     if (IsCurrentKeyword(argv[1]))
     {
+        // Get the current repository (the pages are downloaded in parallel :
+        // the dependencies must be installed before, once)
         if (EnsureDependencies() != EXIT_SUCCESS)
             return EXIT_FAILURE;
 
@@ -142,6 +71,9 @@ int main(int argc, char *argv[])
         UiWarning("This string is not an epita repository.\n"
                   "Classic clone.");
 
+        // "git submodule add" only works inside a git repository : anywhere
+        // else (its error is hidden) a plain "git clone" is done, whose own
+        // error is displayed if the url is not a repository either
         size_t command_size = 2 * strlen(argv[1]) + SIZE_OF_STRING;
         char command_clone[command_size];
         snprintf(command_clone, command_size,
@@ -159,21 +91,28 @@ int main(int argc, char *argv[])
     {
         UiInfo("Repository to clone :\n%s%s", URL, GetLocalUrlRepo(argv[1]));
 
+        // Install the dependencies here, in the foreground : the output is
+        // visible and the background downloads below do not install them
+        // at the same time
         if (EnsureDependencies() != EXIT_SUCCESS)
             return EXIT_FAILURE;
 
+        // Do it here to avoid multithreading problems
         char auth_path[512];
         snprintf(auth_path, sizeof(auth_path), "%s/auth.json",
                  GetSubjectFolderPath());
 
+        // If not already Auth
         if (access(auth_path, F_OK) != 0 && Auth() != EXIT_SUCCESS)
             return EXIT_FAILURE;
     }
 
+    // Before the background downloads : the creation asks a question
     char *main_folder_path = RootEnsure();
     if (main_folder_path == NULL)
         return EXIT_FAILURE;
 
+    // Preload subject and given files
     UiInfo("Downloading the subject and the given files in the background...");
     fflush(stdout);
     pid_t pid_get_given_files = fork();
@@ -236,6 +175,7 @@ int main(int argc, char *argv[])
     }
     free(relative_path);
 
+    // Bool to know if the repo is new or empty
     int repo_exists_or_filled = 0;
     char repo_name[SIZE_OF_STRING];
 
@@ -245,6 +185,7 @@ int main(int argc, char *argv[])
     char *read_data;
     int already_cloned = ReadInfo(argv[1], &read_data) == 0;
 
+    // format : type/id/root... | goal format : type-id-name
     const char *local_url_repo = GetLocalUrlRepo(argv[1]);
 
     int need_to_be_renamed = 0;
@@ -275,6 +216,7 @@ int main(int argc, char *argv[])
         snprintf(repo_path, size_repo_path, "%s%s", main_folder_path,
                  repo_name);
 
+        // Renamed folders start with the course code (or a capital)
         CourseId id;
         int renamed = isupper((unsigned char)read_data[0])
             || (ParseCourseId(argv[1], &id) == EXIT_SUCCESS
@@ -288,21 +230,25 @@ int main(int argc, char *argv[])
     {
         need_to_be_renamed = 1;
 
+        // Get and save the name of the repo
         size_t i = 0;
         const char *c = local_url_repo;
 
+        // extract type
         while (*c != '/')
             repo_name[i++] = *(c++);
 
         c++;
         repo_name[i++] = '-';
 
+        // extract id
         while (*c != '/')
             repo_name[i++] = *(c++);
 
         repo_name[i++] = '-';
         size_t j = 0;
 
+        // extract name from name@git...
         while (argv[1][j] != '@')
             repo_name[i++] = argv[1][j++];
 
@@ -313,24 +259,28 @@ int main(int argc, char *argv[])
 
         __PrintPages(local_url_repo);
 
+        // CLONE
         UiInfo("Cloning %s...", argv[1]);
         fflush(stdout);
         size_t command_size =
             size_main_folder_path + strlen(argv[1]) + SIZE_OF_STRING;
         char command_clone[command_size];
+        // snprintf(command_clone, command_size, "git -C %s clone %s",
+        // main_folder_path, argv[1]);
         snprintf(command_clone, command_size,
                  "git -C \"%s\" submodule add --force \"%s\"", main_folder_path,
                  argv[1]);
 
-        int existed = access(repo_path, F_OK) == 0;
+        // Several clones may run at the same time ("jarvis fill") : only one
+        // at a time can touch the index and .gitmodules of the root repository
         int git_lock = JarvisLockAcquire("git.lock");
         int clone_status = system(command_clone);
-        if (clone_status && !existed && __IsNewRepository(repo_path))
-            __CloneEmptyRepository(argv[1], repo_path);
         JarvisLockRelease(git_lock);
 
+        // Check if the clone is empty
         if (clone_status)
         {
+            // An empty remote makes "submodule add" fail after the clone
             if (access(repo_path, F_OK) != 0)
                 errx(EXIT_FAILURE, "ERROR Impossible to clone the repository");
 
@@ -354,8 +304,11 @@ int main(int argc, char *argv[])
         }
     }
 
+    // Make a choice if the repo is already filled
     if (repo_exists_or_filled)
     {
+        // "jarvis fill" clones many repositories : no question, the content
+        // of a repository that is not empty is never changed
         int choice = 1;
         if (getenv("JARVIS_FILL") == NULL)
         {
@@ -364,16 +317,11 @@ int main(int argc, char *argv[])
             const char *choices[] = {
                 "Add the tree structure missing files/folders.",
                 "Do not change the content of the repo.",
-                ("Erase the repo content and create the expected tree "
-                "structure.")
+                "Erase the repo content and create the expected tree "
+                "structure."
             };
 
             choice = ChoiceMCQ(choices, 3);
-            if (choice < 0)
-            {
-                UiInfo("No answer, the content of the repository is kept.");
-                choice = 1;
-            }
         }
         else
             UiInfo("This repository is not empty, its content is kept.");
@@ -434,6 +382,8 @@ int main(int argc, char *argv[])
         CreateSubjectElements(repo_path, pid_get_subjects);
     }
 
+    // Rename the child repository (only possible when the course id could be
+    // deduced from the url, else the repo keeps its name inside "Others")
     if (need_to_be_renamed)
     {
         if (ParseCourseId(argv[1], NULL) == EXIT_SUCCESS)
@@ -451,6 +401,7 @@ int main(int argc, char *argv[])
         errx(EXIT_FAILURE, "ERROR Impossible to read Jarvis files");
     snprintf(repo_path, size_repo_path, "%s%s", main_folder_path, name_repo);
 
+    // Save this repository as the current one
     WriteInfo("current", repo_path);
 
     free(name_repo);
@@ -459,12 +410,38 @@ int main(int argc, char *argv[])
     UiInfo("Pushing the repositories to the forge...");
     fflush(stdout);
 
-    int result_push = PushRepo(repo_path, "Tree structure", NULL);
-    if (result_push == -1)
-        errx(EXIT_FAILURE, "ERROR %s no such file directory", repo_path);
+    // Push the repos (parent & child (if necessary))
+    // ("jarvis fill" pushes the root repository once, after all the clones)
+    pid_t pid_push_root = getenv("JARVIS_FILL") != NULL ? -2 : fork();
+    if (pid_push_root == 0)
+    {
+        char *repo_name;
+        if (ReadInfo(argv[1], &repo_name))
+            errx(EXIT_FAILURE, "Impossible to read info file");
 
-    if (getenv("JARVIS_FILL") == NULL)
-        __PushRootAfterClone(argv[1]);
+        char commit_name[strlen(repo_name) + SIZE_OF_STRING];
+        snprintf(commit_name, strlen(repo_name) + SIZE_OF_STRING, "Clone %s",
+                 repo_name);
+        free(repo_name);
+
+        exit(AddRepoRoot() || PushRepoRoot(commit_name));
+    }
+    else
+    {
+        int result_child = 0;
+        int result_push = PushRepo(repo_path, "Tree structure", NULL);
+
+        if (pid_push_root > 0)
+            waitpid(pid_push_root, &result_child, 0);
+
+        if (pid_push_root > 0
+            && (!WIFEXITED(result_child) || WEXITSTATUS(result_child) != 0))
+            UiWarning("The root repository could not be pushed, run 'jarvis "
+                      "push root'.");
+
+        if (result_push == -1)
+            errx(EXIT_FAILURE, "ERROR %s no such file directory", repo_path);
+    }
 
     __PrintPages(local_url_repo);
 
@@ -472,15 +449,16 @@ int main(int argc, char *argv[])
     return EXIT_SUCCESS;
 }
 
-static void __PrintPages(const char *local_url_repo)
+void __PrintPages(const char *local_url_repo)
 {
     UiPanel(stdout, UI_INFO, "Pages",
             "Repo page :\n%s%s\n\nSubject page :\n%s%s%s", URL, local_url_repo,
             URL, local_url_repo, SUBJECT);
 }
 
-static int __RenameRepo(char *repo_path, char *repo_name)
+int __RenameRepo(char *repo_path, char *repo_name)
 {
+    // STUBBORN
     size_t i = 0;
 
     char *c = NULL;
@@ -495,6 +473,7 @@ static int __RenameRepo(char *repo_path, char *repo_name)
         return EXIT_FAILURE;
     }
 
+    // NAME
     char *raw_name = NULL;
 
     DIR *dir;
@@ -509,6 +488,7 @@ static int __RenameRepo(char *repo_path, char *repo_name)
     struct stat st;
     while ((entry = readdir(dir)) != NULL)
     {
+        // Ignore ./, ../ and hidden folders
         if (entry->d_name[0] == '.')
             continue;
 
@@ -518,6 +498,7 @@ static int __RenameRepo(char *repo_path, char *repo_name)
 
         if (stat(path_new_element, &st) == 0 && S_ISDIR(st.st_mode))
         {
+            // raw_name = entry->d_name;
             raw_name = malloc(SIZE_OF_STRING);
             if (raw_name == NULL)
             {
@@ -567,6 +548,7 @@ static int __RenameRepo(char *repo_path, char *repo_name)
 
     free(raw_name);
 
+    // MODULES
     char subject_path[SIZE_OF_STRING + 20];
     snprintf(subject_path, SIZE_OF_STRING, "%s/%s", GetSubjectFolderPath(),
              "subject.html");
@@ -581,11 +563,13 @@ static int __RenameRepo(char *repo_path, char *repo_name)
         return EXIT_SUCCESS;
     }
 
+    // ALL TOGETHER & RENAME
     char full_name[strlen(id.code) + strlen(name) + strlen(modules) + 20];
     snprintf(full_name, sizeof(full_name), "%s-%s-%s", id.code, name, modules);
     free(modules);
     __SanitizeName(full_name);
 
+    // New folder next to the old one
     const char *base = __BaseName(repo_path);
     char destination[strlen(repo_path) + sizeof(full_name) + 1];
     snprintf(destination, sizeof(destination), "%.*s%s",
@@ -603,6 +587,9 @@ static int __RenameRepo(char *repo_path, char *repo_name)
     if (root_folder == NULL)
         errx(EXIT_FAILURE, "ERROR Impossible to find the root repo");
 
+    // "git mv" moves the folder AND updates the index and .gitmodules, so the
+    // submodule keeps a valid url. If the repo is not registered as a
+    // submodule (ex : empty repository), fall back to a plain mv.
     char *rename_command = NULL;
     if (asprintf(&rename_command,
                  "cd \"%s\" && "
@@ -627,8 +614,10 @@ static int __RenameRepo(char *repo_path, char *repo_name)
     return EXIT_SUCCESS;
 }
 
-// Course folders of EPITA repo, ex : { S1, B1 }
-static char **__GetRelavitvePath(char *repo_name, size_t *size)
+// Check if it is an epita repo
+// Extract the relative path of that repo
+// Example : { S1, B1, P1-GaulishVillage-i3-shell-git } (for now : { S1, B1 })
+char **__GetRelavitvePath(char *repo_name, size_t *size)
 {
     char **relative_path = malloc(SIZE_OF_STRING);
     if (relative_path == NULL)
@@ -638,6 +627,7 @@ static char **__GetRelavitvePath(char *repo_name, size_t *size)
     CourseId id;
     if (ParseCourseId(repo_name, &id) != EXIT_SUCCESS)
     {
+        // Impossible to deduce the semester/bimester : "Others" folder
         (*size) = 1;
         relative_path[0] = GetOthersFolderName();
         if (relative_path[0] == NULL)
@@ -646,6 +636,8 @@ static char **__GetRelavitvePath(char *repo_name, size_t *size)
             err(EXIT_FAILURE, "strdup");
         }
 
+        // "jarvis fill" gives the project of the repository (ex :
+        // epita-prepa-computer-science) : <Others>/<project>/
         const char *project = getenv("JARVIS_PROJECT");
         if (project != NULL && project[0] != '\0' && project[0] != '.'
             && strchr(project, '/') == NULL)
@@ -661,14 +653,17 @@ static char **__GetRelavitvePath(char *repo_name, size_t *size)
         }
         return relative_path;
     }
+    // Layers chosen with "jarvis custom" (Year / Semester / Bimester), maybe
+    // none
     (*size) = GetLayerFolders(id.bimester, relative_path);
 
     return relative_path;
 }
 
-// Find or create file/folder : 0 found, 1 not
-static int __OneLayerFindOrCreate(char *path, char *name, int is_folder)
+// Find a file or find or create a folder -> 0 if found / 1 if not found
+int __OneLayerFindOrCreate(char *path, char *name, int is_folder)
 {
+    // Open the current directory
     DIR *dir;
     struct dirent *file;
     struct stat info;
@@ -678,14 +673,17 @@ static int __OneLayerFindOrCreate(char *path, char *name, int is_folder)
     if (dir == NULL)
         return EXIT_FAILURE;
 
+    // Iterate trough all files and check if they are what we are looking for
     while ((file = readdir(dir)) != NULL)
     {
+        // stat the entry relative to "path", not to the current directory
         char entry_path[4096];
         snprintf(entry_path, sizeof(entry_path), "%s/%s", path, file->d_name);
         if (stat(entry_path, &info) == 0)
         {
             if (S_ISDIR(info.st_mode) && is_folder)
             {
+                // Folder case
                 if (strcmp(name, file->d_name) == 0)
                 {
                     closedir(dir);
@@ -694,6 +692,7 @@ static int __OneLayerFindOrCreate(char *path, char *name, int is_folder)
             }
             else if (!is_folder)
             {
+                // Not a folder case
                 if (strcmp(name, file->d_name) == 0)
                 {
                     closedir(dir);
@@ -719,6 +718,7 @@ static int __OneLayerFindOrCreate(char *path, char *name, int is_folder)
                  "or try to rerun)",
                  fullpath);
         }
+        // printf("Jarvis created : %s\n", fullpath);
         return EXIT_SUCCESS;
     }
 

@@ -1,7 +1,4 @@
-#ifndef COUNTER_H
-#define COUNTER_H
+#pragma once
 
 // Ask once whether the user agrees to be counted (GitHub star)
 void CounterAsk(void);
-
-#endif /* COUNTER_H */

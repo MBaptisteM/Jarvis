@@ -1,5 +1,4 @@
-#ifndef SUBJECT_HANDLING_H
-#define SUBJECT_HANDLING_H
+#pragma once
 
 #include <sys/types.h>
 
@@ -9,5 +8,3 @@ int SubjectDownload(const char *repo_name);
 int CreateSubjectElements(const char *repo_path, pid_t pid);
 // Modules of the subject title (malloc'd), NULL if unknown
 char *GetSubjectModules(const char *subject_path);
-
-#endif /* SUBJECT_HANDLING_H */

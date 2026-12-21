@@ -1,138 +1,46 @@
-#include <errno.h>
-#include <fcntl.h>
-#include <pthread.h>
-#include <semaphore.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include "counter.h"
-#include "course.h"
-#include "current_handling.h"
-#include "info_file.h"
-#include "repo_push.h"
-#include "root_repo.h"
-#include "tree_structure.h"
-#include "ui.h"
-
-// Parallel pull of the submodules : one thread per top-level submodule
-#define PULL_DEFAULT_JOBS 8
-#define PULL_MAX_JOBS 64
-
-// Pull of the repository we are in ($name is its name)
-#define PULL_BODY                                                              \
-    "if ! git pull; then "                                                     \
-    "default_branch=$(git remote show origin 2>/dev/null | sed -n "            \
-    "\"/HEAD branch/s/.*: //p\"); "                                            \
-    "if [ -z \"$default_branch\" ] || [ \"$default_branch\" = "                \
-    "\"(unknown)\" ]; then "                                                   \
-    "echo \"$name: nothing to pull (empty or unreachable remote), "            \
-    "skipped.\"; "                                                             \
-    "elif [ -n \"$(git status --porcelain)\" ]; then "                         \
-    "echo \"WARNING: $name could not be pulled and has local changes, "        \
-    "not resyncing it, please fix it manually.\"; "                            \
-    "else "                                                                    \
-    "echo \"WARNING: submodule $name has a stale or unreachable commit, "      \
-    "resyncing with its remote...\"; "                                         \
-    "git fetch origin; "                                                       \
-    "(git checkout \"$default_branch\" 2>/dev/null || git checkout -b "        \
-    "\"$default_branch\" \"origin/$default_branch\"); "                        \
-    "git reset --hard \"origin/$default_branch\" "                             \
-    "&& echo \"Resynced $name to origin/$default_branch\" "                    \
-    "|| echo \"ERROR: could not resync $name, please fix it manually.\"; "     \
-    "fi; "                                                                     \
-    "fi"
-
-// Run from the root of the repository, $1 is the path of the submodule
-static const char *PULL_SUBMODULE_SCRIPT =
-    "cd \"$1\" || exit 1; name=\"$1\"; export top=\"$1\"; "
-    "if [ ! -e .git ]; then "
-    "echo \"I:$name: not initialized, skipped.\"; exit 0; fi; " PULL_BODY "; "
-    "git submodule foreach --quiet --recursive "
-    "'name=\"$top/$sm_path\"; " PULL_BODY "'";
-
-typedef struct
-{
-    const char *repo_path;
-    char *path; // path of the submodule, relative to repo_path
-} PullJob;
-
-static pthread_mutex_t pull_lock = PTHREAD_MUTEX_INITIALIZER;
-static sem_t pull_slots;
-static size_t pull_total = 0;
-static size_t pull_done = 0;
-static size_t pull_problems = 0;
-static size_t pull_running = 0;
-static int pull_tty = 0; // live progress line only on a terminal
-static const char *pull_last = ""; // last submodule finished
-
-static void __PullRepo(char *repo_path, int is_root);
-
-static void __PullMain(void);
-
-static void __PullCurrent(void);
-
-static void __PullRepository(char *repo_arg);
+#include "pull.h"
 
 int main(int argc, char *argv[])
 {
+    // Ask once if the user accepts to be counted (GitHub star)
     CounterAsk();
 
+    // Case main (or no argument): pull the root folder and every submodule
     if (argc < 2 || strcasecmp(argv[1], "all") == 0)
     {
         __PullMain();
         return EXIT_SUCCESS;
     }
 
+    // Case current: pull the repository saved as "current" in the logs
     if (IsCurrentKeyword(argv[1]))
     {
         __PullCurrent();
         return EXIT_SUCCESS;
     }
 
+    // Case a specific git repo: pull it if it has already been cloned
     __PullRepository(argv[1]);
 
     return EXIT_SUCCESS;
 }
 
-static void __PullRepo(char *repo_path, int is_root);
 
-// Same folder, symlinks and trailing '/' ignored
-static int __SameFolder(const char *first, const char *second)
+// Pull the root repository and all its submodules
+void __PullMain(void)
 {
-    struct stat a;
-    struct stat b;
-    return stat(first, &a) == 0 && stat(second, &b) == 0
-        && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-}
-
-static int __IsGitRepositoryPath(const char *path)
-{
-    char git_path[strlen(path) + sizeof("/.git")];
-    snprintf(git_path, sizeof(git_path), "%s/.git", path);
-    return access(git_path, F_OK) == 0;
-}
-
-// Root repository path (malloc'd), exits when there is none
-static char *__RequireRoot(void)
-{
-    char *root = RootFind();
-    if (root == NULL)
+    char *root_folder;
+    if (ReadRootPath(&root_folder))
         errx(EXIT_FAILURE,
              "ERROR Impossible to find the root repository (did you clone "
              "anything yet?)");
-    return root;
-}
 
-// Pull the root repository and all its submodules
-static void __PullMain(void)
-{
-    char *root_folder = __RequireRoot();
+    root_folder = __FindRootRepository(root_folder);
+    if (!__IsGitRepositoryPath(root_folder))
+        errx(EXIT_FAILURE,
+             "ERROR The saved root path %s is not a Git repository. "
+             "Run 'jarvis auth' or 'jarvis clone all' to locate it again.",
+             root_folder);
 
     UiPanel(stdout, UI_INFO, "Pull",
             "Pulling all repositories starting from:\n%s", root_folder);
@@ -143,7 +51,7 @@ static void __PullMain(void)
 }
 
 // Pull the repository saved as "current"
-static void __PullCurrent(void)
+void __PullCurrent(void)
 {
     char *path;
     if (ReadInfo("current", &path))
@@ -151,25 +59,41 @@ static void __PullCurrent(void)
              "ERROR Trying to pull the current repository but no current "
              "repository found");
 
-    char *root_folder = RootFind();
-    int current_was_root = root_folder != NULL
-        && __SameFolder(path, root_folder);
+    char *recorded_current = strdup(path);
+    if (recorded_current == NULL)
+        err(EXIT_FAILURE, "strdup");
 
-    if (root_folder != NULL && !current_was_root && !__IsGitRepositoryPath(path))
+    char *root_folder = NULL;
+    int current_was_root = 0;
+    if (ReadRootPath(&root_folder) == 0)
     {
-        char nested[strlen(path) + sizeof("/" ROOT_REPO_NAME)];
-        snprintf(nested, sizeof(nested), "%s/" ROOT_REPO_NAME, path);
-        if (__SameFolder(nested, root_folder))
+        current_was_root = strcmp(path, root_folder) == 0;
+        root_folder = __FindRootRepository(root_folder);
+        if (!current_was_root && __IsGitRepositoryPath(root_folder))
         {
-            free(path);
-            path = strdup(root_folder);
-            if (path == NULL)
-                err(EXIT_FAILURE, "strdup");
-            current_was_root = 1;
+            size_t nested_root_size = strlen(path) + sizeof("/EPITA-TPs");
+            char *nested_root = malloc(nested_root_size);
+            if (nested_root == NULL)
+                err(EXIT_FAILURE, "malloc");
+            snprintf(nested_root, nested_root_size, "%s/EPITA-TPs", path);
+            current_was_root = strcmp(nested_root, root_folder) == 0;
+            free(nested_root);
         }
     }
+
+    if (!__IsGitRepositoryPath(path) && current_was_root && root_folder != NULL
+        && __IsGitRepositoryPath(root_folder))
+    {
+        free(path);
+        path = strdup(root_folder);
+        if (path == NULL)
+            err(EXIT_FAILURE, "strdup");
+        WriteInfo("current", path);
+    }
+    free(recorded_current);
     free(root_folder);
 
+    // Get the repo name from the path
     char repo_name[SIZE_OF_STRING];
     int i = 0;
     char *c = path;
@@ -183,6 +107,7 @@ static void __PullCurrent(void)
     }
     repo_name[i] = 0;
 
+    // Get the path again if the folder moved
     if (access(path, F_OK) != 0)
     {
         free(path);
@@ -201,6 +126,10 @@ static void __PullCurrent(void)
             free(parent_path);
         }
 
+        // Fallback: if the stored value was actually the raw git remote
+        // (e.g. left over from a failed rename in clone.c), the folder on
+        // disk was created by "git submodule add" using the same last
+        // path segment but WITHOUT the trailing ".git". Retry with that.
         if (path == NULL)
         {
             size_t len = strlen(repo_name);
@@ -238,14 +167,16 @@ static void __PullCurrent(void)
 
     __PullRepo(path, current_was_root);
 
+    // Keep the current repository up to date in the logs
     WriteInfo("current", path);
 
     free(path);
 }
 
 // Pull one specific repository, given its git remote (must already be cloned)
-static void __PullRepository(char *repo_arg)
+void __PullRepository(char *repo_arg)
 {
+    // Folder name saved by clone, only git urls are registered repositories
     char *repo_name;
     if (!IsEpitaUrl(repo_arg) || ReadInfo(repo_arg, &repo_name))
         errx(EXIT_FAILURE,
@@ -267,6 +198,7 @@ static void __PullRepository(char *repo_arg)
 
     __PullRepo(repo_path, 0);
 
+    // Save this repository as the current one
     WriteInfo("current", repo_path);
 
     free(repo_path);
@@ -313,7 +245,8 @@ static char *__ReadLog(int fd)
     return buffer;
 }
 
-// Pull one submodule, output kept in log
+// Pull one submodule (and its own submodules). Its output is kept in a log
+// so that several pulls do not mix their lines in the terminal.
 static int __RunPull(const PullJob *job, char **log)
 {
     char log_path[] = "/tmp/jarvis-pull-XXXXXX";
@@ -322,6 +255,8 @@ static int __RunPull(const PullJob *job, char **log)
     pid_t pid = fork();
     if (pid == 0)
     {
+        // Only async-signal-safe calls between fork and exec (multithreaded
+        // process)
         int null_fd = open("/dev/null", O_RDONLY);
         if (null_fd >= 0)
             dup2(null_fd, STDIN_FILENO);
@@ -358,7 +293,8 @@ static int __RunPull(const PullJob *job, char **log)
     return result;
 }
 
-// Live progress line, pull_lock must be held
+// Live progress line (bottom of the terminal, redrawn in place). Both
+// functions must be called with pull_lock held.
 static void __ProgressClear(void)
 {
     if (pull_tty)
@@ -397,7 +333,9 @@ static void __ProgressDraw(void)
     fflush(stderr);
 }
 
-// Show "X:" tagged lines, 1 on warning or error
+// Show the Jarvis messages of one submodule with the Ui panels. Only the lines
+// written by the script (tagged "X:") are kept, anything else is ignored.
+// Returns 1 if there was a warning or an error.
 static int __ShowMessages(const PullJob *job, const char *log, int failed)
 {
     size_t size = (log != NULL ? strlen(log) : 0) + strlen(job->path) + 32;
@@ -461,6 +399,7 @@ static void *__PullWorker(void *argument)
 {
     PullJob *job = argument;
 
+    // One thread per submodule, but only a few pull at the same time
     while (sem_wait(&pull_slots) != 0 && errno == EINTR)
         ;
     pthread_mutex_lock(&pull_lock);
@@ -495,6 +434,7 @@ static void *__PullWorker(void *argument)
 
 static void __PullSubmodules(const char *repo_path)
 {
+    // Top-level submodules only (the nested ones are pulled by their parent)
     size_t command_size = strlen(repo_path) + 128;
     char *command = malloc(command_size);
     if (command == NULL)
@@ -565,6 +505,7 @@ static void __PullSubmodules(const char *repo_path)
     if (jobs == NULL || threads == NULL || started == NULL)
         err(EXIT_FAILURE, "calloc");
 
+    // One thread per submodule
     for (size_t i = 0; i < count; i++)
     {
         jobs[i].repo_path = repo_path;
@@ -601,7 +542,9 @@ static void __PullSubmodules(const char *repo_path)
     free(started);
 }
 
-// Quiet command, output returned only on failure
+// Run a shell command without showing what it writes (git is chatty : ssh
+// banners, progress...). The output is only given back to be shown if the
+// command failed. Returns 0 on success.
 static int __RunQuiet(const char *command, char **output)
 {
     *output = NULL;
@@ -638,8 +581,16 @@ static int __RunQuiet(const char *command, char **output)
     return status == 0 ? 0 : -1;
 }
 
-// Silent root sync : clean, fetch, default branch, merge.
-// Remote wins. No single quote (used in sh -c '...')
+// Synchronization of the root repository, run silently from its folder. The
+// root only holds submodules : the latest version is always the right one, and
+// a conflict is never worth asking the user. No secondary branch is created.
+// The script must not contain any single quote (it is given to sh -c '...').
+//   1. stale locks and half-done merge / rebase / cherry-pick are cleaned
+//   2. fetch (the only step that can really fail : network, remote)
+//   3. back on the default branch (also when HEAD is detached), local changes
+//      thrown away
+//   4. merge of the remote, the remote winning the conflicts ; if the merge is
+//      impossible (unrelated histories...), the branch is reset on the remote
 #define ROOT_SYNC_SCRIPT                                                       \
     "find .git -maxdepth 1 -name \"*.lock\" -mmin +1 -delete 2>/dev/null; "    \
     "git rebase --abort >/dev/null 2>&1; "                                     \
@@ -684,7 +635,7 @@ static int __SyncRoot(const char *repo_path, char **output)
     return result;
 }
 
-static void __PullRepo(char *repo_path, int is_root)
+void __PullRepo(char *repo_path, int is_root)
 {
     UiPanel(stdout, UI_INFO, "Pull", "Pulling:\n%s", repo_path);
 
@@ -694,6 +645,7 @@ static void __PullRepo(char *repo_path, int is_root)
                "repository, only its repositories are updated.");
     else if (is_root)
     {
+        // 1. The root repository repairs itself, silently
         if (__SyncRoot(repo_path, &output) != 0)
         {
             UiError("Impossible to synchronize the root repository %s "
@@ -706,6 +658,8 @@ static void __PullRepo(char *repo_path, int is_root)
     }
     else
     {
+        // 1. Pull the repository itself, this must succeed (a conflict is
+        // left to the user)
         size_t command_size = strlen(repo_path) + SIZE_OF_STRING;
         char command[command_size];
         snprintf(command, command_size, "git -C \"%s\" pull", repo_path);
@@ -720,9 +674,11 @@ static void __PullRepo(char *repo_path, int is_root)
         free(output);
     }
 
+    // Repair gitlinks that have no url in .gitmodules
     if (HealSubmodules(repo_path) != 0)
         UiWarning("Impossible to check the submodules of %s.", repo_path);
 
+    // Make sure every submodule is initialized/checked out before pulling
     size_t init_command_size = strlen(repo_path) + SIZE_OF_STRING;
     char init_command[init_command_size];
     snprintf(init_command, init_command_size,
@@ -733,5 +689,6 @@ static void __PullRepo(char *repo_path, int is_root)
                   repo_path, output != NULL ? output : "");
     free(output);
 
+    // Pull every submodule in parallel (one thread per submodule)
     __PullSubmodules(repo_path);
 }

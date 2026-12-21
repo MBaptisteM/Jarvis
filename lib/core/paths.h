@@ -1,5 +1,4 @@
-#ifndef PATHS_H
-#define PATHS_H
+#pragma once
 
 // Folder of the installed commands
 const char *GetCommandPath(void);
@@ -9,5 +8,3 @@ const char *GetSubjectFolderPath(void);
 int GetDotJarvisPath(char **path);
 // Info file ("key" : "value" lines), malloc'd
 char *GetInfoPath(void);
-
-#endif /* PATHS_H */

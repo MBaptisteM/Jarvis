@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -18,14 +17,17 @@
 
 void CleanupOnExit(void)
 {
+    // Wait for sub process
     while (waitpid(-1, NULL, WNOHANG) > 0)
         ;
 
+    // Reset the terminal
     if (isatty(STDIN_FILENO) && system("stty sane") == -1)
         errx(EXIT_FAILURE, "ERROR Impossible to reset the terminal");
 }
 
-// Add missing gitlinks to .gitmodules
+// Shell script (run from the repository root) that repairs gitlinks present in
+// the index but missing from .gitmodules.
 static const char *HEAL_SUBMODULES_SCRIPT =
     "git ls-files --stage | awk -F'\\t' '$1 ~ /^160000/ {print $2}' | "
     "while IFS= read -r p; do "
@@ -38,7 +40,7 @@ static const char *HEAL_SUBMODULES_SCRIPT =
     "echo \"Jarvis: registering submodule $p in .gitmodules\"; "
     "git config -f .gitmodules \"submodule.$p.path\" \"$p\" && "
     "git config -f .gitmodules \"submodule.$p.url\" \"$url\" && "
-    "git add .gitmodules && git submodule --quiet init -- \"$p\"; "
+    "git add .gitmodules; "
     "else "
     "echo \"Jarvis: removing orphan submodule entry $p (no url, no git "
     "repo)\"; "
@@ -70,7 +72,9 @@ int HealSubmodules(const char *repo_path)
     return result == 0 ? 0 : -1;
 }
 
-// Steps report errors, never exit
+// Every step reports its own problem and never stops the program : the caller
+// decides what to do with the result. "Pushed" is only announced when git
+// really sent commits to the remote (checked after the push).
 
 static void __AddOneToTag(char **tag)
 {
@@ -107,8 +111,11 @@ static void __AddOneToTag(char **tag)
     }
     num++;
 
+    // free(*tag);
+    // *tag = malloc(strlen(stubborn) + log10(num) + 2);
     snprintf(*tag, strlen(stubborn) + log10(num) + 2, "%s%d", stubborn, num);
 }
+
 
 // Run "git <argv>" without a shell. EXIT_SUCCESS if git succeeded.
 static int __RunGit(char *const argv[], int quiet)
@@ -142,7 +149,8 @@ static int __RunGit(char *const argv[], int quiet)
                                                          : EXIT_FAILURE;
 }
 
-// First output line, EXIT_SUCCESS if not empty
+// First line printed by a command. EXIT_SUCCESS if it succeeded and printed
+// something.
 static int __FirstLine(const char *command, char *buffer, size_t size)
 {
     FILE *pipe = popen(command, "r");
@@ -158,7 +166,8 @@ static int __FirstLine(const char *command, char *buffer, size_t size)
     return EXIT_SUCCESS;
 }
 
-// Unpushed commits count, fails without upstream
+// Number of local commits that are not on the upstream branch.
+// EXIT_FAILURE when there is no upstream (new branch, remote branch gone...).
 static int __UnpushedCommits(long *count)
 {
     char line[64];
@@ -176,25 +185,8 @@ static int __UnpushedCommits(long *count)
     return EXIT_SUCCESS;
 }
 
-// Print file list of last commit
-static void __ShowCommit(void)
-{
-    char *show[] = { "git",
-                     "--no-pager",
-                     "-c",
-                     "core.quotepath=false",
-                     "show",
-                     "-m",
-                     "--first-parent",
-                     "--name-status",
-                     "--format=Commit %h : %s",
-                     "HEAD",
-                     NULL };
-    if (__RunGit(show, 0) != EXIT_SUCCESS)
-        UiWarning("Impossible to display the files of the commit.");
-}
-
-// -1 : error | 0 : nothing staged | 1 : committed
+// Commit what is staged in the current repository.
+// -1 : error | 0 : nothing was staged | 1 : committed
 static int __CommitStaged(const char *label, const char *commit_name)
 {
     int staged = system("git diff --cached --quiet");
@@ -206,27 +198,22 @@ static int __CommitStaged(const char *label, const char *commit_name)
     if (WEXITSTATUS(staged) == 0)
         return 0;
 
-    char *commit[] = { "git",
-                       "commit",
-                       "-q",
-                       "-v",
-                       "-m",
-                       (char *)commit_name,
-                       NULL };
+    char *commit[] = { "git", "commit", "-q", "-m", (char *)commit_name, NULL };
     if (__RunGit(commit, 0) != EXIT_SUCCESS)
     {
         UiError("Impossible to commit the %s.", label);
         return -1;
     }
-    __ShowCommit();
     return 1;
 }
 
-// Push HEAD and check remote, pushed = count or -1
+// Push HEAD of the current repository, then check that the remote has it.
+// pushed = number of commits sent (-1 if unknown).
 static int __PushHead(const char *label, int force_push, long *pushed)
 {
     *pushed = -1;
 
+    // Empty repository : nothing was ever committed
     if (system("git rev-parse --verify -q HEAD > /dev/null 2>&1") != 0)
         return JARVIS_PUSH_NOTHING;
 
@@ -265,7 +252,9 @@ static int __PushHead(const char *label, int force_push, long *pushed)
     return JARVIS_PUSH_PUSHED;
 }
 
-// Hint for ignored or empty folders not pushed
+// Tell what really happened. Returns the final status.
+// Explain why a folder added by hand is not pushed : git does not track empty
+// folders, and ignores what .gitignore says. Run in the repository.
 #define HINT_MAX_LINES 5
 static size_t __CollectLines(const char *command, const char *skip_prefix,
                              char *out, size_t out_size)
@@ -371,8 +360,12 @@ int PushStatusToExit(int status)
         : EXIT_FAILURE;
 }
 
-// Add all, excluding repos without commit.
-// Their .git is never touched, git >= 2.25
+// A nested repository that has no commit yet can't be added by git : it refuses
+// ("does not have a commit checked out") and stages nothing at all. Such a
+// repository is simply left out of the add (an ":(exclude)" pathspec) : its
+// .git is NEVER moved, renamed or touched, so nothing can be lost if Jarvis is
+// interrupted or if two Jarvis run at the same time. Needs git >= 2.25
+// (--pathspec-from-file).
 static const char *STAGE_COMMAND =
     "{ printf '.\\0:(exclude,glob)**/.git.jarvis-tmp\\0"
     ":(exclude,glob)**/.git.jarvis-tmp/**\\0'; "
@@ -380,36 +373,22 @@ static const char *STAGE_COMMAND =
     "-exec sh -c 'for git_dir do repo=${git_dir%/.git}; repo=${repo#./}; "
     "if ! git -C \"$repo\" rev-parse --verify -q HEAD >/dev/null 2>&1; "
     "then printf \":(exclude,literal)%s\\0\" \"$repo\"; fi; done' _ {} +; } "
-    "| git -c advice.addEmbeddedRepo=false add -A --no-warn-embedded-repo "
-    "--pathspec-from-file=- --pathspec-file-nul";
+    "| git add -A --pathspec-from-file=- --pathspec-file-nul";
 
-// Restore .git folders hidden by old versions
+// Older versions of Jarvis hid the .git of the empty nested repositories as
+// .git.jarvis-tmp while adding, and a push interrupted at that moment left them
+// hidden (the repository then looks like it has no .git). Put them back when
+// nothing else took their place.
 static const char *REPAIR_COMMAND =
     "find . -path './.git' -prune -o -name .git.jarvis-tmp -prune "
     "-exec sh -c 'for saved do target=${saved%.jarvis-tmp}; "
     "if [ ! -e \"$target\" ]; then mv -- \"$saved\" \"$target\" "
     "&& echo \"Jarvis: restored $target\"; fi; done' _ {} +";
 
-// Move to repo top folder, no-op outside a repo
-static void __GoToTopFolder(void)
-{
-    char top[4096] = "";
-    FILE *pipe = popen("git rev-parse --show-toplevel 2>/dev/null", "r");
-    if (pipe == NULL)
-        return;
-    if (fgets(top, sizeof(top), pipe) != NULL)
-        top[strcspn(top, "\n")] = '\0';
-    pclose(pipe);
-
-    if (top[0] != '\0' && chdir(top) != 0)
-        UiWarning("Impossible to go in the repository folder %s.", top);
-}
-
-// Stage whole repo, even from subfolder
+// Stage everything of the current repository. EXIT_SUCCESS if all went well,
+// the problems are displayed as warnings.
 static int __StageAll(void)
 {
-    __GoToTopFolder();
-
     if (system(REPAIR_COMMAND) != 0)
         UiWarning("Impossible to restore the .git.jarvis-tmp folders left by a "
                   "previous push (look for them and rename them to .git).");
@@ -426,8 +405,6 @@ int AddRepoRoot(void)
 {
     atexit(CleanupOnExit);
 
-    setenv("GIT_OPTIONAL_LOCKS", "0", 1);
-
     char *path = RootEnsure();
     if (path == NULL)
         return EXIT_FAILURE;
@@ -440,10 +417,13 @@ int AddRepoRoot(void)
     }
     free(path);
 
+    // The tree configuration is shared through the root repository : make
+    // sure it exists (default values) so that it is pushed with the rest
     EnsureConfigFile();
 
     int failed = __StageAll() != EXIT_SUCCESS;
 
+    // Always track the config, even if a .gitignore pattern matches it
     if (system("test ! -e .jarvis_config || git add -f -- .jarvis_config "
                "> /dev/null 2>&1")
         != 0)
@@ -461,6 +441,7 @@ int AddRepoRoot(void)
         failed = 1;
     }
 
+    // Every nested repo with a commit must be declared in .gitmodules
     if (HealSubmodules(NULL) != 0)
     {
         UiWarning("Impossible to check the submodules of the root "
@@ -542,6 +523,7 @@ int PushRepoStatus(const char *repo_path, const char *commit_name, char *tag)
     if (__CommitStaged("repository", commit_name) < 0)
         return JARVIS_PUSH_FAILED;
 
+    // The tag is created after the commit, so that it points at it
     int tag_created = 0;
     if (tag != NULL)
     {
@@ -579,7 +561,8 @@ int PushRepoStatus(const char *repo_path, const char *commit_name, char *tag)
     return result;
 }
 
-// Old API : -1 if no folder, else exit status
+// Old interface : -1 if the folder does not exist, else EXIT_SUCCESS when
+// pushed or already up to date
 int PushRepo(const char *repo_path, const char *commit_name, char *tag)
 {
     if (repo_path != NULL && !IsDirectory(repo_path))

@@ -1,18 +1,9 @@
 #include "current_handling.h"
 
-#include <pthread.h>
+#include <ctype.h>
 #include <stdatomic.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <strings.h>
 #include <unistd.h>
-
-#include "choice.h"
-#include "get_documents.h"
-#include "info_file.h"
-#include "paths.h"
-#include "ui.h"
 
 int IsCurrentKeyword(const char *argument)
 {
@@ -22,7 +13,9 @@ int IsCurrentKeyword(const char *argument)
         || strcasecmp(argument, "curr") == 0;
 }
 
-// One line spinner while pages load
+// Spinner : "<frame> <label>" redrawn on one line while the pages are loaded,
+// instead of one panel per downloaded page. Without a terminal, the label is
+// only written once.
 
 #define SPINNER_FRAME_US 100000
 #define PAGES_MAX 256
@@ -79,6 +72,7 @@ static void __SpinnerStart(const char *label)
         return;
     spinner_active = 1;
 
+    // An error that stops the program must not leave the spinner line behind
     if (!spinner_registered)
     {
         spinner_registered = 1;
@@ -231,6 +225,8 @@ static char *__ExtractRepo(char *url);
 
 char *GetCurrentRepo(void)
 {
+    // Sign in first if needed : the question must not be drawn over the
+    // spinner
     char auth_path[512];
     snprintf(auth_path, sizeof(auth_path), "%s/auth.json",
              GetSubjectFolderPath());
@@ -257,6 +253,9 @@ char *GetCurrentRepo(void)
     if (pages_url == NULL)
         err(EXIT_FAILURE, "calloc");
 
+    // No project on the home page means the saved session is not a signed-in
+    // one (expired, window closed before signing in...) : ask the user to sign
+    // in again, then retry (up to 2 re-authentications).
     for (int attempt = 0;; attempt++)
     {
         for (int i = 0; i < ind_urls; i++)
@@ -293,6 +292,7 @@ char *GetCurrentRepo(void)
         if (ind_pages > 0)
             break;
 
+        // The user has to answer : no spinner while signing in again
         __SpinnerStop();
         if (attempt >= 2 || Reauth() != EXIT_SUCCESS)
             errx(EXIT_FAILURE,
@@ -336,6 +336,7 @@ char *GetCurrentRepo(void)
         }
     }
 
+    // Every page is loaded : the question can be asked
     __SpinnerStop();
 
     for (int i = 0; i < ind_pages; i++)
@@ -404,7 +405,10 @@ char *GetCurrentRepo(void)
     return repo_url;
 }
 
-// ExtractRepo helpers : NULL on failure, never exit
+// ---------------------------------------------------------------------------
+// ExtractRepo helpers : none of them stops the program, they only return NULL
+// when they cannot do their job so that the next fallback can take over.
+// ---------------------------------------------------------------------------
 
 static char *__DuplicateRange(const char *start, size_t length)
 {
@@ -433,7 +437,8 @@ static char *__PromptLine(const char *message)
     return __DuplicateRange(buffer, strlen(buffer));
 }
 
-// Silent page download, 0 on success
+// Download a page without ever stopping the program (and without writing
+// anything : the caller reports the failure). 0 on success.
 static int __SoftPageDownload(const char *url, const char *file_name)
 {
     int result = DownloadPage(url, file_name);
@@ -477,11 +482,14 @@ static char *__FindGitUrlInPage(const char *file_path)
     return result;
 }
 
-// EPITA login from known urls, git email or ssh
+// Find the EPITA login (firstname.name) without stopping : 1. in the urls
+// Jarvis already knows, 2. in the git email, 3. in the ssh banner of the forge
 static char *__FindForgeLogin(void)
 {
     char *login = NULL;
 
+    // 1. Urls already registered in the info file
+    // ("login@git.forge.epita.fr:...")
     char *info_path = GetInfoPath();
     FILE *info_file = fopen(info_path, "r");
     free(info_path);
@@ -507,6 +515,7 @@ static char *__FindForgeLogin(void)
     if (login != NULL)
         return login;
 
+    // 2. git config user.email = firstname.name@epita.fr
     FILE *pipe = popen("git config --get user.email 2>/dev/null", "r");
     if (pipe != NULL)
     {
@@ -523,6 +532,7 @@ static char *__FindForgeLogin(void)
     if (login != NULL)
         return login;
 
+    // 3. Banner "Welcome @firstname.name from <ip>" printed by the forge
     pipe = popen("ssh -o StrictHostKeyChecking=no -o BatchMode=yes "
                  "-o ConnectTimeout=10 -T git@git.forge.epita.fr 2>&1",
                  "r");
@@ -541,7 +551,8 @@ static char *__FindForgeLogin(void)
     return login;
 }
 
-// Page path + login -> forge git url
+// "/epita-ing/net1-2627/root" + login ->
+// "login@git.forge.epita.fr:p/epita-ing/net1-2627/epita-ing-net1-2627-login.git"
 static char *__BuildGitUrl(const char *url, const char *login)
 {
     char copy[SIZE_OF_STRING];
@@ -568,13 +579,17 @@ static char *__BuildGitUrl(const char *url, const char *login)
     return git_url;
 }
 
-// Git url of repo page, else guess, else ask.
-// NULL if nothing worked
+// Find the git url of the repository whose root page is <url>
+// (ex : /epita-ing/net1-2627/root). Never stops the program : tries the
+// repository page, then deduces the url from the EPITA login, then asks the
+// user. Returns NULL only if nothing worked (the caller must handle it).
 static char *__ExtractRepo(char *url)
 {
     char *repo_url = NULL;
     char *dotjarvis_path = NULL;
 
+    // 1. The repository page is <root url>/<id>
+    //    (ex : /epita-ing/net1-2627/root/net1-2627)
     if (GetDotJarvisPath(&dotjarvis_path) == EXIT_SUCCESS)
     {
         char trimmed[SIZE_OF_STRING];
@@ -601,6 +616,7 @@ static char *__ExtractRepo(char *url)
                 snprintf(file_path, sizeof(file_path), "%s/RepoPage.html",
                          dotjarvis_path);
 
+                // Never read a page left by a previous run
                 remove(file_path);
 
                 __SpinnerStart("Looking for the git url of the repository");
@@ -617,6 +633,8 @@ static char *__ExtractRepo(char *url)
     }
     free(dotjarvis_path);
 
+    // 2. Deduce it :
+    // login@git.forge.epita.fr:p/<type>/<id>/<type>-<id>-<login>.git
     if (repo_url == NULL)
     {
         UiWarning("Git url not found on the repository page, deducing it "
@@ -636,6 +654,7 @@ static char *__ExtractRepo(char *url)
             UiInfo("Deduced git url : %s", repo_url);
     }
 
+    // 3. Last resort : ask the user
     if (repo_url == NULL)
         repo_url = __PromptLine("Please enter the git url of the repository "
                                 "(empty to cancel) :\n> ");
