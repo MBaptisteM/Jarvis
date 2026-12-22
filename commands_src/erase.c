@@ -1,4 +1,12 @@
-#include "erase.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "repo_push.h"
+#include "root_repo.h"
+#include "tree_structure.h"
+#include "ui.h"
 
 static int __IsGitRoot(void)
 {
@@ -33,7 +41,6 @@ static int __GetHeadHash(char *hash, size_t hash_size)
 
 static void __PrintRestoreCommand(const char *root_path, const char *hash)
 {
-    // Path between single quotes, every ' becomes '\''
     char *quoted = malloc(4 * strlen(root_path) + 3);
     if (quoted == NULL)
         err(EXIT_FAILURE, "malloc");
@@ -81,7 +88,8 @@ int main(int argc, char *argv[])
     if (RootHasBackup(root_path))
         UiWarning("This will push a backup, delete all content in the root "
                   "repository except .git, and push the cleaned repository:\n"
-                  "%s\n\nThe backup push replaces remote-only commits. Ignored "
+                  "%s\n\nThe backup push is refused if the remote has new commits "
+                  "(run jarvis pull first), nothing is deleted then. Ignored "
                   "files are not included in the Git backup.",
                   root_path);
     else
@@ -116,7 +124,7 @@ int main(int argc, char *argv[])
              "ERROR Could not identify the root backup commit; nothing was "
              "deleted");
 
-    if (CleanFolder(".") != EXIT_SUCCESS)
+    if (CleanFolder(root_path) != EXIT_SUCCESS)
     {
         __PrintRestoreCommand(root_path, backup_hash);
         free(root_path);

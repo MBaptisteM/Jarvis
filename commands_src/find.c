@@ -1,4 +1,18 @@
-#include "find.h"
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "course.h"
+#include "current_handling.h"
+#include "info_file.h"
+#include "root_repo.h"
+#include "tree_structure.h"
+#include "ui.h"
 
 // Root repository path (malloc'd), exits when there is none
 static char *__RequireRoot(void)
@@ -14,40 +28,46 @@ static char *__RequireRoot(void)
 // Join a parent folder (as returned by FindFileBFS) and a folder name
 static char *__JoinFound(const char *parent, const char *name)
 {
-    size_t size = strlen(parent) + strlen(name) + 2;
+    size_t length = strlen(parent);
+    while (length > 1 && parent[length - 1] == '/')
+        length--;
+    size_t size = length + strlen(name) + 2;
     char *path = malloc(size);
     if (path == NULL)
         err(EXIT_FAILURE, "malloc");
-    snprintf(path, size, "%s/%s", parent, name);
+    snprintf(path, size, "%.*s/%s", (int)length, parent, name);
     return path;
 }
 
+static void __FindRoot(void);
+
+static void __FindCurrent(void);
+
+static void __FindRepository(char *repo_arg);
+
 int main(int argc, char *argv[])
 {
-    // Case no argument, or "root": print the url of the root repository
     if (argc < 2 || strcasecmp(argv[1], "root") == 0)
     {
         __FindRoot();
         return EXIT_SUCCESS;
     }
 
-    // Case current: find the repository saved as "current" in the logs
     if (IsCurrentKeyword(argv[1]))
     {
         __FindCurrent();
         return EXIT_SUCCESS;
     }
 
-    // Case a specific git repo (already cloned, or an EPITA url not yet
-    // registered), or a keyword to look for in repo titles
     __FindRepository(argv[1]);
 
     return EXIT_SUCCESS;
 }
 
-// Find and print the path of the root repository (saved as "main_path"
-// in the info files)
-void __FindRoot(void)
+static void __TrimTrailing(char *str);
+
+// Print root repository path
+static void __FindRoot(void)
 {
     char *main_folder_path = __RequireRoot();
 
@@ -58,9 +78,8 @@ void __FindRoot(void)
     free(main_folder_path);
 }
 
-// Strip trailing '\n', '\r', spaces or tabs that might have slipped into a
-// value read from the info files
-void __TrimTrailing(char *str)
+// Trim trailing spaces and new lines
+static void __TrimTrailing(char *str)
 {
     size_t len = strlen(str);
     while (len > 0
@@ -72,10 +91,8 @@ void __TrimTrailing(char *str)
     }
 }
 
-// Find and print the path of the repository saved as "current"
-// ("current" can be stored either as an absolute path, or as a path
-// relative to the root repository, i.e. "main_path")
-void __FindCurrent(void)
+// Print current repo, absolute or relative to root
+static void __FindCurrent(void)
 {
     char *main_folder_path = __RequireRoot();
 
@@ -95,12 +112,10 @@ void __FindCurrent(void)
     char *path;
     if (current_value[0] == '/')
     {
-        // Already an absolute path
         path = current_value;
     }
     else
     {
-        // Relative to the root repository
         size_t main_len = strlen(main_folder_path);
         int need_slash =
             (main_len > 0 && main_folder_path[main_len - 1] != '/');
@@ -120,7 +135,6 @@ void __FindCurrent(void)
         free(current_value);
     }
 
-    // Get the repo name from the path, used as a fallback if it moved
     char repo_name[SIZE_OF_STRING];
     int i = 0;
     char *c = path;
@@ -134,7 +148,6 @@ void __FindCurrent(void)
     }
     repo_name[i] = 0;
 
-    // Get the path again if the folder moved
     if (access(path, F_OK) != 0)
     {
         free(path);
@@ -149,12 +162,10 @@ void __FindCurrent(void)
                  repo_name);
         }
 
-        // FindFileBFS returns the parent folder of what was found
         char *parent_path = path;
         path = __JoinFound(parent_path, repo_name);
         free(parent_path);
 
-        // Keep the current repository up to date in the logs
         WriteInfo("current", path);
     }
 
@@ -164,18 +175,15 @@ void __FindCurrent(void)
     free(main_folder_path);
 }
 
-// Find a specific repository, in three steps :
-// 1. repo_arg is a git remote already registered in the info files (same
-//    lookup pattern as __PullRepository in pull.c)
-// 2. repo_arg looks like an EPITA git url, but isn't registered under this
-//    exact key yet -> recompute its expected place in the arborescence
-// 3. repo_arg is not a git remote at all -> treat it as a keyword and search
-//    it inside every repo title
-void __FindRepository(char *repo_arg)
+static void __FindEpitaUrlInTree(char *url);
+
+static void __FindByKeyword(char *word);
+
+// Find by registered url, EPITA url, else keyword
+static void __FindRepository(char *repo_arg)
 {
     char *repo_name;
 
-    // Case 1: repo_arg is a git url already registered in the info files
     if (IsEpitaUrl(repo_arg) && ReadInfo(repo_arg, &repo_name) == 0)
     {
         __TrimTrailing(repo_name);
@@ -195,23 +203,19 @@ void __FindRepository(char *repo_arg)
         return;
     }
 
-    // Case 2: repo_arg looks like an EPITA git url (e.g. not yet cloned
-    // under this exact key, or the info file entry got lost) -> recompute
-    // its expected place in the arborescence instead of a useless full-url
-    // keyword search
     if (IsEpitaUrl(repo_arg))
     {
         __FindEpitaUrlInTree(repo_arg);
         return;
     }
 
-    // Case 3: repo_arg is not a git remote at all, treat it as a keyword
-    // and search it inside every repo title
     __FindByKeyword(repo_arg);
 }
 
+static void __SearchTree(const char *path, const char *word, int *found_any);
+
 // Url not registered : look in its course folder for its folder name
-void __FindEpitaUrlInTree(char *url)
+static void __FindEpitaUrlInTree(char *url)
 {
     char *root = __RequireRoot();
 
@@ -252,7 +256,6 @@ void __FindEpitaUrlInTree(char *url)
             closedir(dir);
     }
 
-    // Not renamed : the folder keeps the name of the git repository
     if (!found_any)
     {
         const char *last = strrchr(url, '/');
@@ -273,17 +276,13 @@ void __FindEpitaUrlInTree(char *url)
     free(target);
 }
 
-// Search every repo title for "word" as a case-insensitive substring,
-// printing the path of every match. The search is strictly bounded to the
-// children of the root repository (main_path) - it never looks outside of it.
-void __FindByKeyword(char *word)
+// Print repos of root matching word, any case
+static void __FindByKeyword(char *word)
 {
     char *main_folder_path = __RequireRoot();
 
     __TrimTrailing(main_folder_path);
 
-    // Fail loudly instead of silently if the recorded root doesn't exist
-    // anymore, instead of just printing a confusing "not found" at the end
     if (access(main_folder_path, F_OK) != 0)
         errx(EXIT_FAILURE,
              "ERROR The root repository %s doesn't exist (anymore), check your "
@@ -301,7 +300,7 @@ void __FindByKeyword(char *word)
 }
 
 // Case-insensitive substring search: is "word" contained in "haystack" ?
-int __ContainsWord(const char *haystack, const char *word)
+static int __ContainsWord(const char *haystack, const char *word)
 {
     size_t len_haystack = strlen(haystack);
     size_t len_word = strlen(word);
@@ -326,7 +325,7 @@ int __ContainsWord(const char *haystack, const char *word)
 
 // Recursively walk the tree starting at "path", printing the path of every
 // folder
-void __SearchTree(const char *path, const char *word, int *found_any)
+static void __SearchTree(const char *path, const char *word, int *found_any)
 {
     DIR *dir = opendir(path);
     if (dir == NULL)
@@ -341,8 +340,6 @@ void __SearchTree(const char *path, const char *word, int *found_any)
             || strcmp(entry->d_name, ".git") == 0)
             continue;
 
-        // Build the child path, avoiding a double '/' when "path" already ends
-        // with one
         size_t path_len = strlen(path);
         int need_slash = (path_len > 0 && path[path_len - 1] != '/');
 

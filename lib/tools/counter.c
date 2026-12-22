@@ -1,5 +1,12 @@
 #include "counter.h"
 
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "choice.h"
+#include "info_file.h"
+#include "ui.h"
+
 #define COUNTER_REPO "MBaptisteM/Jarvis"
 #define COUNTER_KEY "counter_asked"
 
@@ -27,9 +34,7 @@ static int __CounterStar(void)
         == 0;
 }
 
-// Ask once if the user accepts to be counted. Never asks without a terminal
-// (scripts, "jarvis fill" clones...), nor when the user is not connected to
-// GitHub : the question is then asked another time.
+// Ask once, only with terminal and GitHub login
 void CounterAsk(void)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)
@@ -48,15 +53,14 @@ void CounterAsk(void)
         "You can use the command 'jarvis help counter' for more "
         "information on how the counter works.");
 
-    // "No" first : pressing enter without thinking never counts anybody
-    const char *options[] = { "Yes, count me", "No, thanks" };
+    const char *options[] = { "No, thanks", "Yes, count me" };
     int choice = ChoiceMCQ(options, 2);
     if (choice < 0)
         return;
 
-    WriteInfo(COUNTER_KEY, choice == 0 ? "accepted" : "declined");
+    WriteInfo(COUNTER_KEY, choice == 1 ? "accepted" : "declined");
 
-    if (choice != 0)
+    if (choice != 1)
         return;
 
     if (__CounterStar())

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef CONFIG_H
+#define CONFIG_H
 
 #include <stddef.h>
 
@@ -41,3 +42,5 @@ int GetTidyMode(void);
 int GetTidyMaxLines(void);
 int GetTidyMaxArgs(void);
 int ParseTidyLimit(const char *value, int *limit);
+
+#endif /* CONFIG_H */

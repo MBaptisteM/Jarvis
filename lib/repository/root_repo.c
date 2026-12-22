@@ -1,6 +1,5 @@
 #include "root_repo.h"
 
-#include <err.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -122,7 +121,6 @@ char *RootFind(void)
     char *root = __RegisterInParent(
         FindRootRepoNear(ROOT_REPO_NAME, ROOT_SEARCH_DEPTH));
 
-    // EPITA : persistent folder, may be a link the search does not follow
     const char *home = getenv("HOME");
     if (root == NULL && home != NULL)
         root = __Register(__Format("%s/afs/%s", home, ROOT_REPO_NAME));
@@ -135,10 +133,7 @@ int RootHasBackup(const char *root)
         "git -C \"%s\" remote get-url origin >/dev/null 2>&1", root));
 }
 
-// Try to detect the currently connected GitHub account by parsing the
-// greeting ssh sends back when authenticating over the git protocol.
-// Returns a malloc'd string (caller must free), or NULL if it couldn't be
-// determined.
+// GitHub user from ssh greeting (malloc'd) or NULL
 static char *__GetGithubUsername(void)
 {
     FILE *fp = popen("GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no' "
@@ -219,7 +214,6 @@ static int __WriteIfMissing(const char *root, const char *name,
 
 static int __InitRepository(const char *root)
 {
-    // "git init -b" does not exist in old versions of git
     return __HasGit(root)
         || __Run(__Format("mkdir -p \"%s\" && { git -C \"%s\" init -q -b "
                           "main 2>/dev/null || git -C \"%s\" init -q; }",
@@ -238,7 +232,6 @@ static int __Populate(const char *root)
         || ConfigCreate(root) != EXIT_SUCCESS)
         return 0;
 
-    // A default identity is used only when git has none
     return __Run(__Format(
         "cd \"%s\" && git add -f -- README.md .gitignore .jarvis_config && "
         "{ git diff --cached --quiet || { if git config user.email "
@@ -301,14 +294,12 @@ static int __CreateWithBackup(const char *root)
     if (!__LinkGithub(root) || !RootHasBackup(root))
         return 0;
 
-    // Empty GitHub repository : give it a first commit
     if (!__Run(__Format("git -C \"%s\" rev-parse -q --verify HEAD "
                         ">/dev/null 2>&1",
                         root))
         && !__Populate(root))
         return 0;
 
-    // Also checks that this account can write on the repository
     if (!__Run(__Format("git -C \"%s\" push -q -u origin HEAD", root)))
         return 0;
 
@@ -423,7 +414,6 @@ static char *__Create(void)
               backup ? "enabled" : "disabled", root);
     if (!backup && getenv("HOME") != NULL)
     {
-        // EPITA : only ~/afs survives a reboot
         char *afs = __Format("%s/afs", getenv("HOME"));
         char *inside = __Format("%s/", afs);
         if (IsDirectory(afs) && strncmp(root, inside, strlen(inside)) != 0)
@@ -441,7 +431,6 @@ char *RootEnsure(void)
     if (root != NULL)
         return root;
 
-    // Deeper search before creating a second one
     root = __RegisterInParent(FindFileBFS(ROOT_REPO_NAME));
     return root != NULL ? root : __Create();
 }

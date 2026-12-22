@@ -64,7 +64,6 @@ int GetDotJarvisPath(char **path)
         char config_path[512];
         struct stat config_stat;
 
-        // EPITA : ~/.jarvis is a symlink to ~/afs/.config/jarvis
         char link_path[512];
         snprintf(link_path, sizeof(link_path), "%s/.jarvis", home);
         if (lstat(link_path, &config_stat) == 0 && S_ISLNK(config_stat.st_mode))
@@ -111,8 +110,6 @@ const char *GetCommandPath(void)
 // Get the subject_path depending on how the tool has been installed
 const char *GetSubjectFolderPath(void)
 {
-    // "jarvis fill" gives every parallel clone its own working folder, so that
-    // they do not overwrite each other's subject.html / given files
     const char *override_path = getenv("JARVIS_SUBJECT_DIR");
     if (override_path != NULL && override_path[0] != '\0')
         return override_path;

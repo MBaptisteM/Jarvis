@@ -89,7 +89,7 @@ fi
 
 gnu_make()
 {
-    make --version 2>/dev/null | grep -q '^GNU Make'
+    make --version 2>/dev/null | grep '^GNU Make' >/dev/null
 }
 
 # Build tools : name, then check command

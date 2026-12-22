@@ -1,7 +1,6 @@
 #include "config.h"
 
 #include <ctype.h>
-#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,8 +66,7 @@ static const char *CONFIG_LAYERS[3] = { "year", "semester", "bimester" };
 // Values of "auto_tidy", indexed by TIDY_MODE_*
 static const char *CONFIG_TIDY_MODES[3] = { "off", "warn", "fix" };
 
-// TIDY_MODE_* of a value, -1 if it is not valid ("on" is the old name of
-// "warn")
+// TIDY_MODE_* of value, -1 if invalid ("on" = warn)
 static int __ConfigTidyMode(const char *value)
 {
     if (strcmp(value, "on") == 0)
@@ -104,9 +102,7 @@ static int __ConfigValidPrefix(const char *prefix)
     return 1;
 }
 
-// Turn what the user typed into an extension : spaces are ignored, the case
-// too, and the leading dot is optional (" .C ++ ", "c++" -> ".c++"). NULL when
-// it can't be a valid extension. The result is malloc'd.
+// " .C ++ " -> ".c++" (malloc'd), NULL if invalid
 char *NormalizeExtension(const char *input)
 {
     if (input == NULL)
@@ -117,7 +113,6 @@ char *NormalizeExtension(const char *input)
     if (clean == NULL)
         err(EXIT_FAILURE, "malloc");
 
-    // Without spaces, lower case, and without the leading dot(s)
     size_t k = 0;
     clean[k++] = '.';
     int leading = 1;
@@ -133,14 +128,12 @@ char *NormalizeExtension(const char *input)
     }
     clean[k] = '\0';
 
-    // At least one character after the dot, not too long
     int valid = k > 1 && k - 1 <= CONFIG_EXTENSION_MAX;
     for (size_t i = 1; valid && i < k; i++)
     {
         unsigned char c = (unsigned char)clean[i];
         if (!isalnum(c) && c != '.' && c != '+' && c != '-' && c != '_')
             valid = 0;
-        // No empty part (".c..h") and no trailing dot
         if (c == '.' && (clean[i + 1] == '.' || clean[i + 1] == '\0'))
             valid = 0;
     }
@@ -153,8 +146,7 @@ char *NormalizeExtension(const char *input)
     return clean;
 }
 
-// A list of extensions : ".c,.h" (each one already normalized, no duplicate
-// checking)
+// Normalized list, ex : ".c,.h"
 static int __ConfigValidExtensions(const char *list)
 {
     if (strlen(list) > CONFIG_FORMAT_MAX)
@@ -358,9 +350,7 @@ static int __ConfigApply(JarvisConfig *config, const char *key,
     return EXIT_FAILURE;
 }
 
-// Load the config once per process. Created with the default values when the
-// file does not exist. Without a root repository, the defaults are used (and
-// nothing is cached, so the file is read as soon as the root exists).
+// Load once, create if missing, defaults without root
 static void __ConfigLoad(void)
 {
     if (jarvis_config_loaded)
@@ -408,16 +398,13 @@ static void __ConfigLoad(void)
     jarvis_config_loaded = 1;
 }
 
-// Make sure the config file exists in the root repository (created with the
-// default values otherwise)
+// Create config file with defaults if missing
 void EnsureConfigFile(void)
 {
     __ConfigLoad();
 }
 
-// Change one setting ("layer_<layer>" = on/off, "prefix_<layer>" = text,
-// "others_name" = folder name, "auto_format" = on/off, "auto_tidy" =
-// off/warn/fix, "format_extensions" = ".c,.h" list) and save it. 0 on success.
+// Change and save one setting, 0 on success
 int SetConfigValue(const char *key, const char *value)
 {
     __ConfigLoad();
@@ -462,8 +449,7 @@ char *GetLayerPrefix(const char *layer)
     return value;
 }
 
-// Name of the folder used when the course can't be deduced ("Others" by
-// default), malloc'd, the caller must free it
+// "Others" folder name (malloc'd)
 char *GetOthersFolderName(void)
 {
     __ConfigLoad();
@@ -520,8 +506,7 @@ const char *GetDefaultFormatExtensions(void)
     return DEFAULT_FORMAT_EXTENSIONS;
 }
 
-// Extensions handled by "jarvis format", comma separated (malloc'd, the caller
-// must free it)
+// Format extensions, comma separated (malloc'd)
 char *GetFormatExtensions(void)
 {
     __ConfigLoad();
@@ -532,9 +517,7 @@ char *GetFormatExtensions(void)
     return value;
 }
 
-// Folder names (malloc'd, outermost first) of the enabled layers for a
-// bimester number : ex : { "Y2", "S4", "B8" }. Returns how many there are
-// (0 to 3, 0 means the repositories go directly in the root repository).
+// Layer folders of bimester (0 to 3), malloc'd
 size_t GetLayerFolders(int bimester, char **folders)
 {
     int semester = bimester / 2 + bimester % 2;

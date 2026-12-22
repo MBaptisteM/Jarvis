@@ -1,11 +1,11 @@
 #include "tree_structure.h"
 
 #include <dirent.h>
-#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -165,7 +165,6 @@ char *FindFileBFS(const char *file_to_find)
 
         while ((entry = readdir(dir)) != NULL)
         {
-            // Ignore . and ..
             if (strcmp(entry->d_name, ".") == 0
                 || strcmp(entry->d_name, "..") == 0)
                 continue;
@@ -175,7 +174,6 @@ char *FindFileBFS(const char *file_to_find)
             snprintf(full_path, sizeof(full_path), "%s/%s", current_dir,
                      entry->d_name);
 
-            // File found
             if (strcmp(entry->d_name, file_to_find) == 0)
             {
                 closedir(dir);
@@ -184,7 +182,6 @@ char *FindFileBFS(const char *file_to_find)
 
                 free(current_dir);
 
-                // Clean the queue
                 while (q.front)
                 {
                     char *tmp = Dequeue(&q);
@@ -194,7 +191,6 @@ char *FindFileBFS(const char *file_to_find)
                 return result;
             }
 
-            // Add subfolders
             if (IsDirectory(full_path))
             {
                 Enqueue(&q, full_path);
@@ -217,8 +213,7 @@ static int __IsRepoNamed(const char *parent, const char *name)
     return lstat(path, &st) == 0;
 }
 
-// Look for <name> (a git repository) exactly "depth" levels under "dir".
-// Returns the parent folder of the match (malloc'd), NULL otherwise.
+// Search repo at exact depth, returns parent folder
 static char *__SearchAtDepth(const char *dir, const char *name, int depth)
 {
     DIR *d = opendir(dir);
@@ -229,7 +224,6 @@ static char *__SearchAtDepth(const char *dir, const char *name, int depth)
     struct dirent *entry;
     while (result == NULL && (entry = readdir(d)) != NULL)
     {
-        // ".", "..", .git, .cache, .local ...
         if (entry->d_name[0] == '.')
             continue;
 
@@ -257,10 +251,7 @@ static char *__SearchAtDepth(const char *dir, const char *name, int depth)
     return result;
 }
 
-// Fast search of the root repository : from the current folder, then from
-// $HOME, at most "max_depth" layers deep (closest match first). Returns the
-// parent folder of the repository (same contract as FindFileBFS), NULL if not
-// found.
+// Closest repo from cwd then $HOME, returns parent
 char *FindRootRepoNear(const char *name, int max_depth)
 {
     char *cwd = getcwd(NULL, 0);

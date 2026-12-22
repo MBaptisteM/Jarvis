@@ -1,4 +1,17 @@
-#include "go.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#include "choice.h"
+#include "course.h"
+#include "current_handling.h"
+#include "info_file.h"
+#include "root_repo.h"
+#include "tree_structure.h"
+#include "ui.h"
 
 static char **found_paths = NULL;
 static size_t found_count = 0;
@@ -71,8 +84,7 @@ static int __ContainsWord(const char *haystack, const char *word)
     return 0;
 }
 
-// Every folder whose name contains "word" (does not go inside a match, nor
-// inside .git folders)
+// Folders matching word, skips matches and .git
 static void __SearchTree(const char *path, const char *word)
 {
     DIR *dir = opendir(path);
@@ -188,7 +200,6 @@ static void __CollectEpitaUrl(const char *url, const char *root)
             closedir(dir);
     }
 
-    // Not renamed : the folder keeps the name of the git repository
     if (found_count == 0)
     {
         size_t length;
@@ -203,8 +214,7 @@ static void __CollectEpitaUrl(const char *url, const char *root)
     free(target);
 }
 
-// Let the user pick one of the found folders. The menu is drawn on stderr so
-// that stdout only carries the final path.
+// Menu on stderr, stdout keeps only final path
 static const char *__ChooseOne(const char *root)
 {
     if (found_count == 1)
@@ -303,8 +313,6 @@ int main(int argc, char *argv[])
         err(EXIT_FAILURE, "execl(%s)", shell);
     }
 
-    // Output captured by a shell function ($(jarvis go ...)) : the path is the
-    // last line of stdout, the function does the real "cd" in the user's shell
     printf("%s\n", target);
 
     for (size_t i = 0; i < found_count; i++)

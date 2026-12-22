@@ -1,10 +1,22 @@
 #include "tidy_handler.h"
 
+#include <ctype.h>
+#include <ftw.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include "config.h"
+#include "ui.h"
+
 #define TIDY_MAX_EXPORTED_FUNCTIONS 10
 #define TIDY_MAX_EXPORTED_VARIABLES 1
 
-static size_t max_lines = TIDY_DEFAULT_MAX_LINES;
-static size_t max_args = TIDY_DEFAULT_MAX_ARGS;
+static int max_lines = TIDY_DEFAULT_MAX_LINES;
+static int max_args = TIDY_DEFAULT_MAX_ARGS;
 
 // Folders never checked
 static const char *IGNORED_FOLDERS[] = { ".git", ".git.jarvis-tmp",
@@ -117,8 +129,7 @@ static void __FreeProblems(ProblemList *list)
     list->capacity = 0;
 }
 
-// Fixes of one file : lines to replace, lines to insert after a line, and a
-// missing newline at the end of the file
+// Pending fixes of one file
 
 typedef struct
 {
@@ -170,8 +181,7 @@ static void __FixSet(FixSet *fix, char **slot, const char *fmt, ...)
     *slot = text;
 }
 
-// "#endif" -> "#endif /* NAME */" (the indentation and the spaces after the #
-// are kept, the old comment is replaced)
+// "#endif" -> "#endif /* NAME */"
 static void __FixEndif(FixSet *fix, size_t l, const char *line, size_t length,
                        const char *name)
 {
@@ -251,12 +261,10 @@ typedef struct
     size_t length;
     size_t *line_start; // offset of each line, line_start[line_count] = length
     size_t line_count;
-    // 1 : first line of a preprocessor directive, 2 : its next lines
     unsigned char *preproc;
 } Source;
 
-// Same size as the text, comments and the content of strings / characters are
-// replaced by spaces (new lines are kept so that the offsets do not move)
+// Blank comments and literals, same size and lines
 static char *__Blank(const char *text, size_t length)
 {
     char *out = malloc(length + 1);
@@ -378,8 +386,6 @@ static int __LoadSource(const char *path, Source *src)
         err(EXIT_FAILURE, "malloc");
     memcpy(src->clean, src->comment_free, src->length + 1);
 
-    // Preprocessor lines (with their continuation lines) are blanked in
-    // "clean" : their braces and parentheses are not code
     int continued = 0;
     for (size_t l = 0; l < src->line_count; l++)
     {
@@ -443,9 +449,7 @@ typedef struct
     size_t line;
 } IfEntry;
 
-// The "variable" of a #if : FOO for "#ifdef FOO", "#ifndef FOO", "#if
-// defined(FOO)", "#if !defined FOO" and "#if FOO". Any other expression is
-// used as it is.
+// Variable of #if / #ifdef, else whole expression
 static void __ExpectedName(const char *keyword, const char *condition,
                            char *out, size_t size)
 {
@@ -514,8 +518,7 @@ static void __ExpectedName(const char *keyword, const char *condition,
     snprintf(out, size, "%s", text);
 }
 
-// Comment written after a #endif (original text of the line). 1 if there is
-// one, "out" is then its content without the comment marks and blanks.
+// Comment after #endif, 1 if any
 static int __EndifComment(const char *line, size_t length, char *out,
                           size_t size)
 {
@@ -555,8 +558,7 @@ static int __EndifComment(const char *line, size_t length, char *out,
     return 1;
 }
 
-// Include guard of a header : #ifndef NAME then #define NAME (NAME in upper
-// case, made from the file name)
+// Include guard built from file name
 typedef struct
 {
     const char *guard; // NULL when the file is not a header
@@ -678,7 +680,6 @@ static void __CheckPreprocessor(const Source *src, const char *guard,
         keyword[keyword_length] = '\0';
         char *condition = __Trim(p);
 
-        // The include guard (#ifndef then #define) starts a header
         if (!first_seen)
         {
             first_seen = 1;
@@ -701,7 +702,6 @@ static void __CheckPreprocessor(const Source *src, const char *guard,
             }
             __ExpectedName(keyword, condition, stack[depth].name,
                            sizeof(stack[depth].name));
-            // A wrong guard name is fixed : its #endif follows the new name
             if (fix != NULL && g.open && l == g.first_line)
                 snprintf(stack[depth].name, sizeof(stack[depth].name), "%s",
                          guard);
@@ -805,8 +805,7 @@ static int __CountArgs(const char *params, size_t length)
     return count;
 }
 
-// What does the text before a '{' declare ? For a function, its name, the
-// offset of its name in "header" and its number of arguments are given.
+// Kind of declaration before '{', function infos
 static int __Classify(const char *header, size_t length, size_t *name_offset,
                       char *name, size_t name_size, int *args)
 {
@@ -825,7 +824,6 @@ static int __Classify(const char *header, size_t length, size_t *name_offset,
         && header[end - 1] == '"')
         return BRACE_TRANSPARENT;
 
-    // C++ qualifiers after the parameters
     static const char *QUALIFIERS[] = { "const", "noexcept", "override",
                                         "final", "volatile" };
     int changed = 1;
@@ -851,7 +849,6 @@ static int __Classify(const char *header, size_t length, size_t *name_offset,
     if (end == start || header[end - 1] != ')')
         return BRACE_OTHER;
 
-    // Matching '('
     int depth = 0;
     size_t k = end;
     while (k > start)
@@ -895,8 +892,7 @@ static int __Classify(const char *header, size_t length, size_t *name_offset,
     return BRACE_FUNCTION;
 }
 
-// Lines of code between two braces : the lines with only blanks, comments or
-// braces are not counted (the code written next to a brace is)
+// Code lines, ignores blanks, comments and braces
 static int __CountCodeLines(const Source *src, size_t open, size_t close)
 {
     size_t first = __LineOf(src, open);
@@ -925,9 +921,7 @@ static int __CountCodeLines(const Source *src, size_t open, size_t close)
     return count;
 }
 
-// Rules of the C coding style that clang-format can't check (only for the .c
-// and .h files). Nothing here is fixed automatically : renaming or rewriting
-// code needs a decision of the author.
+// C style rules beyond clang-format, never auto fixed
 
 typedef struct
 {
@@ -1002,8 +996,7 @@ static int __IsTypeName(const char *content)
     return words > 0;
 }
 
-// Can the parentheses at [open, close] be a cast ? Not after a name (function
-// call, sizeof, if...) and followed by something to convert.
+// 1 if parentheses may be a cast
 static int __IsCastContext(const char *s, size_t length, size_t open,
                            size_t close)
 {
@@ -1317,8 +1310,7 @@ static size_t __IdentBefore(const char *s, size_t end, size_t *start)
     return end - k;
 }
 
-// Text of a declaration : the content of the braces is removed ("{}") and the
-// blanks are collapsed. malloc'd.
+// Flat declaration, braces emptied (malloc'd)
 static char *__Flatten(const char *text, size_t length)
 {
     char *out = malloc(length + 1);
@@ -1368,8 +1360,7 @@ static void __ReportGlobal(CStyle *ctx, const char *text, const char *name,
               name, TIDY_MAX_EXPORTED_VARIABLES);
 }
 
-// Name of the first variable declared by "int *p[3] = ..." (text up to the "="
-// excluded), NULL when the declaration declares no variable (struct foo, ...)
+// First declared variable name, NULL if none
 static int __VariableName(const char *text, size_t end, char *name, size_t size)
 {
     for (size_t i = 0; i < end; i++)
@@ -1405,8 +1396,7 @@ static int __VariableName(const char *text, size_t end, char *name, size_t size)
     return 1;
 }
 
-// A prototype : fun.proto.layout (exported prototypes are in headers) and
-// fun.proto.void. A function pointer variable is a global variable.
+// fun.proto.layout and fun.proto.void
 static void __CheckPrototype(CStyle *ctx, const char *text, const char *paren,
                              size_t line)
 {
@@ -1621,10 +1611,7 @@ static const char *__DisplayPath(const char *path)
     return path;
 }
 
-// Every problem found, one line each (<file>:<line>: <problem>) : they are all
-// shown at the end in the same Info panel
-// The "<file>:<line>:" part is padded to the same width for all the problems,
-// so that the messages are aligned.
+// Problems list, aligned, shown at the end
 typedef struct
 {
     char *prefix;
@@ -1687,7 +1674,7 @@ static void __FreeKept(void)
     prefix_width = 0;
 }
 
-// All the kept problems in one text, one line each, messages aligned
+// All kept problems in one text, bold prefix, messages aligned
 static void __BuildRemaining(void)
 {
     free(remaining);
@@ -1696,8 +1683,9 @@ static void __BuildRemaining(void)
 
     for (size_t i = 0; i < kept_count; i++)
     {
-        int length = snprintf(NULL, 0, "%-*s %s\n", (int)prefix_width,
-                              kept[i].prefix, kept[i].message);
+        int pad = (int)prefix_width - (int)strlen(kept[i].prefix);
+        int length = snprintf(NULL, 0, UI_BOLD "%s" UI_NORMAL "%*s %s\n",
+                              kept[i].prefix, pad, "", kept[i].message);
         if (length < 0)
             continue;
 
@@ -1705,8 +1693,9 @@ static void __BuildRemaining(void)
         if (grown == NULL)
             err(EXIT_FAILURE, "realloc");
         remaining = grown;
-        snprintf(remaining + remaining_size, (size_t)length + 1, "%-*s %s\n",
-                 (int)prefix_width, kept[i].prefix, kept[i].message);
+        snprintf(remaining + remaining_size, (size_t)length + 1,
+                 UI_BOLD "%s" UI_NORMAL "%*s %s\n", kept[i].prefix, pad, "",
+                 kept[i].message);
         remaining_size += (size_t)length;
     }
 }
@@ -1761,7 +1750,6 @@ static int __WriteFixed(const char *path, const Source *src, const FixSet *fix)
             n += content;
         }
 
-        // The last line may have no line ending
         const char *eol = eol_length > 0 ? line + content : "\n";
         size_t eol_size = eol_length > 0 ? eol_length : 1;
         if (eol_length > 0 || fix->after[l] != NULL
@@ -1793,10 +1781,8 @@ static int __WriteFixed(const char *path, const Source *src, const FixSet *fix)
     return result;
 }
 
-// Fix what can be fixed in a file : the include guard (#ifndef and #define),
-// the comments of the #endif and the newline at the end of the file. The
-// functions with too many lines or arguments are never modified.
-// Returns the number of problems fixed, -1 if the file can't be written.
+// Fix guard, #endif and final newline.
+// Fixed count, -1 if write fails
 static int __FixFile(const char *path, const char *name, const Source *src)
 {
     if (src->length == 0)
@@ -1846,7 +1832,6 @@ static void __AnalyzeFile(const char *path, const char *name)
             files_fixed++;
             total_fixed += (size_t)fixed;
 
-            // The problems left are the ones of the new content
             __FreeSource(&src);
             if (__LoadSource(path, &src) != 0)
             {
@@ -1871,7 +1856,6 @@ static void __AnalyzeFile(const char *path, const char *name)
 
         __CheckPreprocessor(&src, is_header ? guard : NULL, &list, NULL);
 
-        // The rules of the C coding style only apply to .c and .h files
         CStyle style = { __EndsWithOneOf(name, C_SOURCE_EXTENSIONS, 1),
                          is_header
                              && __EndsWithOneOf(name, C_HEADER_EXTENSIONS, 1),
@@ -1957,7 +1941,6 @@ static int __Run(const char *folder, int fix)
         UiSuccess("%zu problem(s) fixed in %zu file(s).", total_fixed,
                   files_fixed);
 
-    // All the problems, in the same Info panel
     __BuildRemaining();
     if (remaining != NULL)
     {
@@ -1989,7 +1972,7 @@ static int __Run(const char *folder, int fix)
     return (int)total_problems;
 }
 
-void TidySetLimits(size_t lines, size_t args)
+void TidySetLimits(int lines, int args)
 {
     max_lines = lines;
     max_args = args;

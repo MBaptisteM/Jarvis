@@ -1,18 +1,28 @@
 #include "given_files_handling.h"
 
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "get_documents.h"
+#include "info_file.h"
+#include "paths.h"
+#include "ui.h"
+
 #define TEMPORARY_FOLDER "tmp"
 
-// Get the given files
-// 0 : no given files | 1 : given files downloaded | else : error
+// 0 : no given files | 1 : downloaded | else error
 int GivenFilesDownload(const char *repo_name)
 {
-    // printf("Checking for given files...\n");
-
     int given_files = GetGivenFiles(repo_name);
 
     if (given_files != 0 && given_files != 1)
     {
-        // printf("Second try to check for given files...\n");
         given_files = GetGivenFiles(repo_name);
     }
 
@@ -24,6 +34,32 @@ int GivenFilesDownload(const char *repo_name)
     errx(-1,
          "ERROR Impossible to get the given files (failed twice). [Retry or "
          "Auth again]");
+}
+
+// Copy content, mode kept
+static void __CopyFile(const char *from, const char *to)
+{
+    FILE *in = fopen(from, "r");
+    if (in == NULL)
+        return;
+    FILE *out = fopen(to, "w");
+    if (out == NULL)
+    {
+        fclose(in);
+        return;
+    }
+
+    char chunk[4096];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof(chunk), in)) > 0)
+        if (fwrite(chunk, 1, got, out) != got)
+            break;
+
+    struct stat st;
+    if (stat(from, &st) == 0)
+        fchmod(fileno(out), st.st_mode & 0777);
+    fclose(out);
+    fclose(in);
 }
 
 static int __GivenFilesCopy(const char *path_folder,
@@ -45,7 +81,6 @@ static int __GivenFilesCopy(const char *path_folder,
 
     while ((entry = readdir(dir)) != NULL)
     {
-        // Ignore ./ and ../
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
             continue;
 
@@ -59,7 +94,6 @@ static int __GivenFilesCopy(const char *path_folder,
         {
             if (S_ISDIR(st.st_mode))
             {
-                // Folder case
                 if (access(path_target, F_OK))
                 {
                     mkdir(path_target, 0755);
@@ -68,13 +102,8 @@ static int __GivenFilesCopy(const char *path_folder,
             }
             else
             {
-                // File case
                 if (access(path_target, F_OK))
-                {
-                    FILE *f = fopen(path_target, "w");
-                    if (f)
-                        fclose(f);
-                }
+                    __CopyFile(path_temp, path_target);
             }
         }
     }
@@ -111,14 +140,12 @@ static void __RemoveFolder(char *folder)
 
 int AddGivenFilesUsefulParts(const char *folder_path, pid_t pid)
 {
-    // Create temp
     char temp_folder[SIZE_OF_STRING];
     snprintf(temp_folder, SIZE_OF_STRING, "%s/%s", GetSubjectFolderPath(),
              TEMPORARY_FOLDER);
 
     mkdir(temp_folder, 0755);
 
-    // Copy given files elements
     if (UncompressGivenFiles(temp_folder, pid) == 0)
         __GivenFilesCopy(temp_folder, folder_path);
 
@@ -128,7 +155,6 @@ int AddGivenFilesUsefulParts(const char *folder_path, pid_t pid)
 
 int UncompressGivenFiles(const char *folder_path, pid_t pid)
 {
-    // The download process exits with 1 when there are given files
     int status = 0;
     if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status)
         || WEXITSTATUS(status) > 1)
@@ -155,4 +181,22 @@ int UncompressGivenFiles(const char *folder_path, pid_t pid)
         UiWarning("Impossible to remove %s.", archive);
 
     return EXIT_SUCCESS;
+}
+
+int AddGivenArchive(const char *archive, const char *target_folder)
+{
+    char temp_folder[SIZE_OF_STRING];
+    snprintf(temp_folder, sizeof(temp_folder), "%s.extracted", archive);
+    mkdir(temp_folder, 0755);
+
+    int result = EXIT_FAILURE;
+    char *unzip[] = { "tar", "-xf", (char *)archive, "-C", temp_folder, NULL };
+    if (__RunProgram(unzip) == 0)
+    {
+        __GivenFilesCopy(temp_folder, target_folder);
+        result = EXIT_SUCCESS;
+    }
+
+    __RemoveFolder(temp_folder);
+    return result;
 }

@@ -1,12 +1,14 @@
+#include <stdlib.h>
+
 #include "get_documents.h"
 #include "root_repo.h"
+#include "ui.h"
 
 // Sign in to the forge, then make sure the root repository exists
 int main(void)
 {
     int result = Auth();
 
-    // Not signed in : nothing else to do
     if (result != EXIT_SUCCESS)
         return result;
 

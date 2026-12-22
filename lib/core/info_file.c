@@ -1,5 +1,18 @@
 #include "info_file.h"
 
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include "paths.h"
+#include "ui.h"
+
 static const char *__InfoValueForKey(const char *line, const char *key)
 {
     while (*line == '\0' || isspace((unsigned char)*line))
@@ -53,10 +66,6 @@ static int __CreateInfoFile(void)
 // Return the value associated to the key in entry
 int ReadInfo(const char *key, char **value)
 {
-    // vérifie l'existence du fichier -> sinon : renvoi null -> aucun chemin
-    // n'est prévu à cet effet si existe check existence du dossier inscrit dans
-    // le fichier -> sinon chercher le nouveau path -> error
-
     *value = NULL;
     char *info_file_full_path = GetInfoPath();
     FILE *info_file = fopen(info_file_full_path, "r");

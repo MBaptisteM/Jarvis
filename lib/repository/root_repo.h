@@ -1,4 +1,5 @@
-#pragma once
+#ifndef ROOT_REPO_H
+#define ROOT_REPO_H
 
 // Root repository : holds every TP repository as a submodule
 
@@ -10,3 +11,5 @@ char *RootFind(void);
 char *RootEnsure(void);
 // 1 when the root is linked to a remote ("origin")
 int RootHasBackup(const char *root);
+
+#endif /* ROOT_REPO_H */

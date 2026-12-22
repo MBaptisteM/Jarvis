@@ -1,7 +1,7 @@
 CC ?= cc
 INC_DIRS := $(shell find lib -type d)
 # -g -fsanitize=address for debugging
-CFLAGS = -Wall -Wextra -O2 -D_GNU_SOURCE $(addprefix -I,$(INC_DIRS))
+CFLAGS = -Wall -Wextra -O2 -D_GNU_SOURCE $(addprefix -I,$(INC_DIRS)) -include interrupt.h
 LDLIBS = -lm -pthread
 
 MAIN_SRC = src/main.c
@@ -42,4 +42,8 @@ clean:
 	rm -f $(MAIN_BIN) $(CMD_BINS) $(CMD_SCRIPTS)
 	find lib -name '*.o' -delete
 
-.PHONY: all clean
+# Testsuite, ex : make test T="push clone:menu" (see test/README.md)
+test:
+	bash test/run.sh $(T)
+
+.PHONY: all clean test

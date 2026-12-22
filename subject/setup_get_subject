@@ -21,8 +21,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 #   - Chromium : only the modes that open a page (auth, run).
 #     "download" is a plain HTTP request with the saved session.
 case "$MODE" in
-    auth | run | setup) NEED_CHROMIUM=1 ;;
-    download) NEED_CHROMIUM=0 ;;
+    auth | run | graph | graph-nodes | fetch-subject | setup) NEED_CHROMIUM=1 ;;
+    download | fetch-given) NEED_CHROMIUM=0 ;;
     *)
         echo "ERROR Unknown mode : $MODE" >&2
         exit 1
@@ -30,13 +30,11 @@ case "$MODE" in
 esac
 
 if [ "$MODE" = "setup" ]; then
-    platform_platform_say "Checking the dependencies (Node.js, playwright, Chromium)..."
+    platform_say "Checking the dependencies (Node.js, playwright, Chromium)..."
 fi
 
-# --- Node.js ---------------------------------------------------------------
-# Playwright needs a recent Node.js, while the one of the system (apt) is often
-# too old. When it is missing or too old, a private copy is installed for
-# Jarvis only (nothing global is touched, no sudo) and put first in the PATH.
+# Playwright needs recent Node.js, else private copy
+# installed for Jarvis only, no sudo
 NODE_MIN_MAJOR=20
 NODE_INSTALL_MAJOR=22
 
@@ -169,6 +167,17 @@ if [ ! -d "$SUBJECT_PATH/node_modules/playwright" ]; then
     platform_say "Installing the 'playwright' npm package in $SUBJECT_PATH..."
     npm install playwright --prefix "$SUBJECT_PATH" --no-audit --no-fund < /dev/null
     platform_say "'playwright' installed."
+fi
+
+# Reads the PDF subjects when pdftotext is not installed. Not required
+# Only tried once, and not needed when pdftotext is there
+if ! command -v pdftotext > /dev/null 2>&1 \
+    && [ ! -d "$SUBJECT_PATH/node_modules/pdfjs-dist" ] \
+    && [ ! -e "$SUBJECT_PATH/.pdfjs_tried" ]; then
+    touch "$SUBJECT_PATH/.pdfjs_tried"
+    platform_say "Installing the 'pdfjs-dist' npm package in $SUBJECT_PATH..."
+    npm install pdfjs-dist --prefix "$SUBJECT_PATH" --no-audit --no-fund < /dev/null \
+        || platform_say "'pdfjs-dist' not installed : PDF subjects need pdftotext."
 fi
 
 

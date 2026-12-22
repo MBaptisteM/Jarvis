@@ -1,27 +1,78 @@
 #include "subject_handling.h"
 
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "get_documents.h"
+#include "graph_handling.h"
+#include "info_file.h"
+#include "paths.h"
+#include "ui.h"
+
 #define TREE_NAME_MAX 256
 #define TREE_DEPTH_MAX 64
 
-#include <ctype.h>
+// The title of a subject is in a <h2>
+static int __LooksLikeSubject(const char *subject_file)
+{
+    FILE *file = fopen(subject_file, "r");
+    if (file == NULL)
+        return 0;
+
+    char line[1024];
+    int found = 0;
+    while (!found && fgets(line, sizeof(line), file) != NULL)
+        found = strstr(line, "<h2>") != NULL;
+    fclose(file);
+    return found;
+}
+
+// Subject saved as text (pdf) : 1 if there is one
+static int __TextSubjectExists(char *path, size_t size)
+{
+    snprintf(path, size, "%s/subject.txt", GetSubjectFolderPath());
+    return access(path, F_OK) == 0;
+}
 
 // Get the subject
 int SubjectDownload(const char *repo_name)
 {
-    // printf("Trying to get the subject...\n");
+    char subject_file[SIZE_OF_STRING + 20];
+    snprintf(subject_file, sizeof(subject_file), "%s/subject.html",
+             GetSubjectFolderPath());
+    remove(subject_file);
+    char text_file[SIZE_OF_STRING + 20];
+    __TextSubjectExists(text_file, sizeof(text_file));
+    remove(text_file);
+    GraphForget();
 
     int subject_result = GetSubject(repo_name);
 
     if (subject_result)
     {
-        // printf("Second try to get the subject...\n");
         subject_result = GetSubject(repo_name);
+    }
+
+    // No subject page : the project may be a graph of exercises
+    if (subject_result == EXIT_SUCCESS && __TextSubjectExists(text_file,
+                                                              sizeof(text_file)))
+        return EXIT_SUCCESS;
+
+    if (subject_result || !__LooksLikeSubject(subject_file))
+    {
+        if (GraphSearch(repo_name) == EXIT_SUCCESS)
+            return EXIT_SUCCESS;
     }
 
     if (subject_result)
         return EXIT_FAILURE;
 
-    // printf("\033[32mSubject downloaded.\033[0m\n");
     return EXIT_SUCCESS;
 }
 
@@ -214,21 +265,124 @@ int CreateSubjectElements(const char *repo_path, pid_t pid)
                   "was not created.");
         return EXIT_FAILURE;
     }
+
+    // Graph of exercises : all of them go in this repository
+    if (GraphFound())
+    {
+        GraphPrint();
+        return GraphFillRepo(repo_path);
+    }
     UiSuccess("Subject downloaded.");
 
     char subject_path[SIZE_OF_STRING + 20];
-    snprintf(subject_path, sizeof(subject_path), "%s/subject.html",
-             GetSubjectFolderPath());
+    if (!__TextSubjectExists(subject_path, sizeof(subject_path)))
+        snprintf(subject_path, sizeof(subject_path), "%s/subject.html",
+                 GetSubjectFolderPath());
 
-    FILE *file = fopen(subject_path, "r");
+    return CreateTreeFromSubject(subject_path, repo_path);
+}
+
+// Indentation of a text line, -1 if blank
+static int __Indent(const char *line)
+{
+    int indent = 0;
+    while (line[indent] == ' ' || line[indent] == '\t')
+        indent++;
+    return line[indent] == '\0' || line[indent] == '\n'
+            || line[indent] == '\r'
+        ? -1
+        : indent;
+}
+
+// Tree of a pdf subject : root line "name/", children indented under it
+// Annotations "(to submit)" and "**" entries are ignored
+static TreeEntry *__ReadTextTree(FILE *file, size_t *count)
+{
+    TreeEntry *entries = NULL;
+    size_t capacity = 0;
+    *count = 0;
+
+    char line[4096];
+    int root_indent = -1;
+    int after_heading = 0;
+    int heading_seen = 0;
+    long start = ftell(file);
+
+    // A "File Tree" heading, when there is one, starts the search
+    while (fgets(line, sizeof(line), file) != NULL)
+        heading_seen |= strstr(line, "File Tree") != NULL;
+    fseek(file, start, SEEK_SET);
+    after_heading = !heading_seen;
+
+    int skipped_indent = -1; // children of an ignored entry
+    while (fgets(line, sizeof(line), file) != NULL)
+    {
+        if (!after_heading)
+        {
+            after_heading = strstr(line, "File Tree") != NULL;
+            continue;
+        }
+
+        char *text = line;
+        while (*text == '\f')
+            text++;
+        int indent = __Indent(text);
+        if (indent < 0)
+            continue;
+
+        size_t size = strcspn(text + indent, " \t\r\n");
+        const char *name = text + indent;
+
+        if (root_indent < 0)
+        {
+            if (size > 1 && name[size - 1] == '/')
+                root_indent = indent;
+            continue;
+        }
+        if (indent <= root_indent)
+            break;
+        if (skipped_indent >= 0 && indent > skipped_indent)
+            continue;
+        skipped_indent = -1;
+
+        int only_stars = size > 0 && strspn(name, "*") == size;
+        if (name[0] == '(' || only_stars || size == 0 || size >= TREE_NAME_MAX)
+        {
+            if (only_stars)
+                skipped_indent = indent;
+            continue;
+        }
+
+        if (*count == capacity)
+        {
+            capacity = capacity == 0 ? 32 : 2 * capacity;
+            entries = realloc(entries, capacity * sizeof(*entries));
+            if (entries == NULL)
+                err(EXIT_FAILURE, "realloc");
+        }
+        entries[*count].column = indent;
+        snprintf(entries[*count].name, sizeof(entries[*count].name), "%.*s",
+                 (int)size, name);
+        (*count)++;
+    }
+    return entries;
+}
+
+int CreateTreeFromSubject(const char *subject_file, const char *root)
+{
+    FILE *file = fopen(subject_file, "r");
     if (file == NULL)
         return EXIT_FAILURE;
 
+    size_t length = strlen(subject_file);
+    int is_text = length > 4 && strcmp(subject_file + length - 4, ".txt") == 0;
+
     size_t count;
-    TreeEntry *entries = __ReadTree(file, &count);
+    TreeEntry *entries = is_text ? __ReadTextTree(file, &count)
+                                 : __ReadTree(file, &count);
     fclose(file);
 
-    __CreateTree(repo_path, entries, count);
+    __CreateTree(root, entries, count);
     free(entries);
 
     return EXIT_SUCCESS;
@@ -260,7 +414,6 @@ char *GetSubjectModules(const char *subject_path)
 
                 char *end = strstr(start, "</h2>");
 
-                // h2 fully in the buffer
                 if (end)
                 {
                     *end = 0;
@@ -316,7 +469,6 @@ char *GetSubjectModules(const char *subject_path)
             fclose(file);
             return NULL;
         }
-        // Used in a folder name : no '/'
         modules[i++] = (char)(character == ',' || character == '/'
                                   ? '-'
                                   : tolower(character));

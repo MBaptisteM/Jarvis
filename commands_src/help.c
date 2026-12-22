@@ -1,4 +1,10 @@
-#include "help.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#include "ui.h"
 
 #define MAX_ROWS 24
 #define MAX_EXAMPLES 5
@@ -59,7 +65,13 @@ static const Command COMMANDS[] = {
           "Clones the repository, places it in the tree structure, creates "
           "the structure of the TP for EPITA repositories, then pushes the "
           "modifications. The root repository is created first if needed (see "
-          "jarvis help auth). The first call may install many packages.",
+          "jarvis help auth). The first call may install many packages. When "
+          "the project has no subject but a graph of exercises, the graph is "
+          "shown level by level and, if the repository is filled, every "
+          "accessible exercise is created in its own folder of the same "
+          "repository (locked ones are skipped). The subject (pdf or html, "
+          "dyslexic versions ignored) and the given files are found by file "
+          "name; the tree of a pdf subject is read from its File Tree.",
       .rows_title = "Arguments",
       .rows = { { "all",
                   "Find or create the root repository (same as no "
@@ -124,12 +136,14 @@ static const Command COMMANDS[] = {
       .shortcut = "ps",
       .group = "Repositories",
       .usage =
-          "jarvis push [root | current/c/cu/cur/curr | <path>] [-n <name>] "
+          "jarvis push [root | current/c/cu/cur/curr] [<tag>] [-n <name>] "
           "[-t <tag>] [-p <path>]",
       .summary = "Commit and push a repository and the root repository.",
       .details =
-          "Adds, commits and pushes a repository, then updates and pushes the "
-          "root repository (only committed when backups are disabled). A "
+          "Adds (the whole repository, even from a subfolder), commits and "
+          "pushes a repository, then updates and pushes the "
+          "root repository (only committed when backups are disabled). The "
+          "files of each commit are listed. A "
           "folder of the root repository which is not a repository of its own "
           "pushes the root repository. The commit name is generated automatically unless "
           "one is given (or it is the name of the tag, if any). If the "
@@ -149,9 +163,7 @@ static const Command COMMANDS[] = {
       .rows_title = "Arguments",
       .rows = { { "root", "Push only the root repository." },
                 { "current (c/cu/cur/curr)", "Push the current repository." },
-                { "<path>",
-                  "Push the repository at this path (default: the "
-                  "current folder)." },
+                { "<tag>", "Same as -t <tag>." },
                 { "-n, --name <name>",
                   "Name of the commit (generated when "
                   "missing)." },
@@ -159,12 +171,29 @@ static const Command COMMANDS[] = {
                   "Create and push a tag named <name>-<number> "
                   "(ex : v1-0)." },
                 { "-p, --path <path>",
-                  "Same as <path> (root and current "
-                  "work too)." },
+                  "Push the repository at this path (default: the current "
+                  "folder), root and current work too." },
                 { NULL, NULL } },
-      .examples = { "jarvis push", "jarvis push current", "jarvis push root",
+      .examples = { "jarvis push", "jarvis push v1", "jarvis push root",
                     "jarvis push -n \"Fix bug\" -t v1 -p ~/TPs/my_repo",
                     "jarvis push --name=\"Fix bug\" --path current", NULL } },
+
+    { .name = "list",
+      .shortcut = "ls",
+      .group = "Navigation",
+      .usage = "jarvis list [root | <path> | -p <path>]",
+      .summary = "Show the folder tree, stopping at the repositories.",
+      .details =
+          "Displays the tree of the root repository (or of a folder) like the "
+          "tree command, but repositories are marked [repo] and their content "
+          "is not shown. Hidden files are not shown.",
+      .rows_title = "Arguments",
+      .rows = { { "root", "List the root repository (default)." },
+                { "<path>", "List this folder instead." },
+                { "-p, --path <path>", "Same as <path>." },
+                { NULL, NULL } },
+      .examples = { "jarvis list", "jarvis ls .",
+                    "jarvis list -p ~/EPITA-TPs/S1", NULL } },
 
     { .name = "find",
       .shortcut = "f",
@@ -212,7 +241,7 @@ static const Command COMMANDS[] = {
                     "jarvis go \"trees\"", NULL } },
 
     { .name = "custom",
-      .shortcut = NULL,
+      .shortcut = "cu",
       .group = "Organization",
       .usage = "jarvis custom",
       .summary =
@@ -369,8 +398,9 @@ static const Command COMMANDS[] = {
           "Pushes a backup, deletes all the content of the root repository "
           "except .git, then pushes the cleaned repository (with backups "
           "disabled, both are local commits). A confirmation is "
-          "asked first (answer y or Y). The backup uses force-with-lease and "
-          "replaces remote-only commits. Ignored files are not backed up. To "
+          "asked first (answer y or Y). The backup is refused, and nothing is "
+          "deleted, if the remote has new commits (run jarvis pull first). "
+          "Ignored files are not backed up. To "
           "restore: git restore --source=<backup-hash> --staged --worktree . "
           "then jarvis push root.",
       .rows_title = "Arguments",
@@ -514,8 +544,7 @@ static void __PanelBottom(int width)
     fprintf(out, "╯%s\n", K_RESET);
 }
 
-// One row, the text is wrapped on several lines when it is too long. The name
-// column is empty when name_width is 0.
+// Wrapped row, empty name column if name_width is 0
 static void __PanelRow(int width, int name_width, const char *name,
                        const char *text, const char *text_color)
 {
@@ -595,7 +624,6 @@ static void __PrintGeneralHelp(void)
 
     __PrintUsage("jarvis COMMAND [ARGS]...");
 
-    // Same name column in every panel
     int global_width = 0;
     for (size_t i = 0; i < COMMAND_COUNT; i++)
     {

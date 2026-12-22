@@ -1,5 +1,17 @@
 #include "choice.h"
 
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "ui.h"
+
 #define CHOICE_TICK_MS 100 // how often the state of the terminal is checked
 #define CHOICE_ESC_MS 50 // wait for the rest of an arrow key (ESC [ A)
 
@@ -7,16 +19,19 @@
 static struct termios choice_raw;
 static int choice_raw_valid = 0;
 
-// Width of the terminal when the menu was last drawn (0 : unknown, the options
-// are then never cut)
+// Terminal before raw mode, put back by the signal handler
+static struct termios choice_saved;
+static const int CHOICE_SIGNALS[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+#define CHOICE_SIGNAL_COUNT 4
+static struct sigaction choice_old_actions[CHOICE_SIGNAL_COUNT];
+
+// Terminal width at last draw, 0 if unknown
 static int choice_columns = 0;
 
 // Returned by __ReadByte when the window was resized
 #define CHOICE_RESIZED 2
 
-// Has the window been resized since the last call ? The width is compared at
-// each tick, so it works wherever the OS can give the size of the terminal,
-// with no signal handler to interrupt the calls.
+// 1 if terminal width changed since last call
 static int __WindowResized(void)
 {
     int now = UiTerminalColumns(stdout);
@@ -27,10 +42,7 @@ static int __WindowResized(void)
     return 1;
 }
 
-// Another process can put the terminal back in normal mode while a question is
-// displayed (a download that ends in the background, a git / ssh command...) :
-// the keys are then written on the screen (^[[A, ^[[B) instead of being read
-// by the menu. Check it and set the raw mode again if needed.
+// Restore raw mode if another process reset it
 static void __KeepRawMode(void)
 {
     struct termios now;
@@ -41,10 +53,7 @@ static void __KeepRawMode(void)
         tcsetattr(STDIN_FILENO, TCSANOW, &choice_raw);
 }
 
-// Read one byte of stdin without ever staying blocked with a wrong terminal
-// state. timeout_ms < 0 : wait as long as needed.
-// 1 : a byte was read | 0 : timeout | -1 : end of input | CHOICE_RESIZED : the
-// window was resized (only when waiting without timeout)
+// 1 : byte | 0 : timeout | -1 : end | CHOICE_RESIZED
 static int __ReadByte(unsigned char *c, int timeout_ms)
 {
     int waited = 0;
@@ -83,15 +92,13 @@ static int __ReadByte(unsigned char *c, int timeout_ms)
     }
 }
 
-// An empty option ("") is a blank separator : it is displayed as an empty line
-// and can never be selected
+// Empty option : blank separator, not selectable
 static int __Selectable(const char *options[], int index)
 {
     return options[index][0] != '\0';
 }
 
-// Next selectable option from "from" in the direction step (+1 / -1), looping.
-// Stays on "from" when there is no other selectable option.
+// Next selectable option, looping
 static int __NextSelectable(const char *options[], int num_choices, int from,
                             int step)
 {
@@ -105,9 +112,7 @@ static int __NextSelectable(const char *options[], int num_choices, int from,
     return from;
 }
 
-// An option is displayed on one terminal row : when the window is too narrow it
-// is cut and ends with an ellipsis, so that the cursor moves used to redraw the
-// menu stay right
+// One row per option, cut with ellipsis
 static void __PrintOption(const char *text)
 {
     size_t length = strlen(text);
@@ -115,7 +120,6 @@ static void __PrintOption(const char *text)
 
     if (choice_columns > 0)
     {
-        // "> " before the text, and the last column is kept free
         int room = choice_columns > 11 ? choice_columns - 3 : 8;
         size_t fit = UiFitBytes(text, room);
         cut = fit < length;
@@ -151,12 +155,41 @@ static void __EraseMenu(int num_choices)
     fflush(stdout);
 }
 
-// Let the user choose and option and return the index of the option
-// (-1 if the input is closed). Empty options ("") are blank separators that
-// cannot be selected, the index returned still counts them. The menu is drawn
-// again when the window is resized.
+// Ctrl+C in raw mode : restore the terminal, then die as usual
+static void __OnSignal(int signal_number)
+{
+    tcsetattr(STDIN_FILENO, TCSANOW, &choice_saved);
+    const char reset[] = "\033[0m\n";
+    if (write(STDOUT_FILENO, reset, sizeof(reset) - 1) < 0)
+        _exit(128 + signal_number);
+    signal(signal_number, SIG_DFL);
+    raise(signal_number);
+}
+
+static void __HandleSignals(void)
+{
+    struct sigaction action = { .sa_handler = __OnSignal };
+    sigemptyset(&action.sa_mask);
+    for (int i = 0; i < CHOICE_SIGNAL_COUNT; i++)
+        sigaction(CHOICE_SIGNALS[i], &action, &choice_old_actions[i]);
+}
+
+static void __RestoreSignals(void)
+{
+    for (int i = 0; i < CHOICE_SIGNAL_COUNT; i++)
+        sigaction(CHOICE_SIGNALS[i], &choice_old_actions[i], NULL);
+}
+
+static void __EnableRawMode(struct termios *orig);
+
+static void __DisableRawMode(struct termios *orig);
+
+// Arrow menu : chosen index, -1 if input closed
 int ChoiceMCQ(const char *options[], int num_choices)
 {
+    if (!isatty(STDIN_FILENO))
+        return -1;
+
     struct termios orig;
     __EnableRawMode(&orig);
     choice_columns = UiTerminalColumns(stdout);
@@ -185,7 +218,6 @@ int ChoiceMCQ(const char *options[], int num_choices)
 
         if (c == 27)
         {
-            // Arrow : ESC [ A / ESC [ B (ESC O A / ESC O B in some terminals)
             unsigned char start;
             unsigned char dir;
             if (__ReadByte(&start, CHOICE_ESC_MS) == 1
@@ -215,6 +247,8 @@ static void __EnableRawMode(struct termios *orig)
 {
     struct termios raw;
     tcgetattr(STDIN_FILENO, orig);
+    choice_saved = *orig;
+    __HandleSignals();
     raw = *orig;
     raw.c_lflag &= ~(ECHO | ICANON);
     raw.c_cc[VMIN] = 1;
@@ -228,6 +262,7 @@ static void __EnableRawMode(struct termios *orig)
 static void __DisableRawMode(struct termios *orig)
 {
     choice_raw_valid = 0;
+    __RestoreSignals();
     tcsetattr(STDIN_FILENO, TCSAFLUSH, orig);
     if (system("stty sane") == -1)
         errx(EXIT_FAILURE, "ERROR Impossible to reset the terminal");

@@ -125,7 +125,8 @@ if [ -f "$EPITA_INSTALL_SH" ]; then
 fi
 
 rm -f "$BIN_PATH" "$COMP_DIR/jarvis" \
-    "$HOME/.jarvis_version" "$HOME/.jarvis_last_check"
+    "$HOME/.jarvis_version" "$HOME/.jarvis_last_check" \
+    "$HOME/.jarvis_update_declined"
 rm -rf "$LIB_PATH"
 if ((${#DATA_PATHS[@]})); then
     rm -rf "${DATA_PATHS[@]}"
